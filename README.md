@@ -8,7 +8,7 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 [![Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
 [![pre-commit.ci status](https://results.pre-commit.ci/badge/github/EnergyBench-Association/RenewBench-Crawler/main.svg)](https://results.pre-commit.ci/latest/github/EnergyBench-Association/RenewBench-Crawler/main)
-[![](https://img.shields.io/badge/Contact-renewbench%40lists.kit.edu-orange)](renewbench@lists.kit.edu)
+[![](https://img.shields.io/badge/Contact-renewbench%40lists.kit.edu-orange)](energybench@lists.kit.edu)
 [![codecov](https://codecov.io/gh/EnergyBench-Association/RenewBench-Crawler/graph/badge.svg?token=WPJJT4S0RA)](https://codecov.io/gh/EnergyBench-Association/RenewBench-Crawler)
 
 ## What is the RenewBench Crawler Repository?
