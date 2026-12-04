@@ -32,6 +32,12 @@ RenewBench-Crawler package.
 - Platform: [ENTSO-e Transparency Platform](https://transparency.entsoe.eu/)
 - Docs: [RESTful API integration guide](https://transparencyplatform.zendesk.com/hc/en-us/sections/12783116987028-Restful-API-integration-guide)
 - Requirements: personal API token ([how to get a token](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188-How-to-get-security-token))
+- License: **unclear**, no open license for this data. ENTSO-E's
+  [list of data for free re-use](https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869379729)
+  (CC BY 4.0, version of 2023-10-18) doesn't include generation per unit (Article 16.1.a).
+  The [terms of use](https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions)
+  (§3.1) require naming the platform as the source, and the prior agreement of the data's
+  primary owner where its copyright or related right could be prejudiced.
 
 **Download & data structure**
 - Spatial resolution: per generation unit (plant) in each bidding zone
@@ -78,6 +84,9 @@ RenewBench-Crawler package.
 - Platform: [EPIAS Transparency Platform](https://seffaflik.epias.com.tr/home)
 - Docs: [Technical documentation](https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html)
 - Requirements: personal username/password ([registration form](https://kayit.epias.com.tr/epias-transparency-platform-registration-form))
+- License: reproduction and use allowed if the source is cited (no named license; footer of
+  the [platform](https://seffaflik.epias.com.tr/home)). Modification and redistribution
+  aren't mentioned.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -107,6 +116,10 @@ RenewBench-Crawler package.
 - Platform: [EIA API browser](https://www.eia.gov/opendata/browser/)
 - Docs: [EIA API documentation](https://www.eia.gov/opendata/documentation.php)
 - Requirements: personal API token ([registration form](https://www.eia.gov/opendata/register.php))
+- License: [public domain](https://www.eia.gov/about/copyrights_reuse.php), with an
+  acknowledgment including the publication date. The
+  [API terms](https://www.eia.gov/opendata/terms-of-service.php) forbid presenting modified
+  content as EIA's, or using its name or logo as an endorsement.
 
 **Download & data structure**
 - Spatial resolution: per respondent (company)
@@ -147,6 +160,9 @@ RenewBench-Crawler package.
      Box` and save.
      - Under `Developer Token`: click the `Generate Developer Token` button or directly
        copy the existing token. This is your API token!
+- License: non-commercial, personal or educational use, "provided that the material is
+  not modified" ([terms of use](https://www.aeso.ca/legal/)).
+  Written permission for re-use with changes received on 30.11.2026.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -200,6 +216,10 @@ RenewBench-Crawler package.
 - Website: [IESO power data](https://www.ieso.ca/power-data/data-directory), [IESO supply overview](https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Generation)
 - Map: [Ontario's Electricity System](https://www.ieso.ca/localcontent/ontarioenergymap/index.html)
 - Requirements: public, no authentication needed
+- License: **restricted**. The [terms of use](https://www.ieso.ca/Terms-of-Use) grant a
+  limited, non-sublicensable and non-transferable license to use and reproduce the content,
+  with IESO's copyright notice on all reproductions. Anything else (modification and
+  redistribution aren't mentioned) needs IESO's prior written permission.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -508,6 +528,11 @@ Energy extension:
 - Website: [ADME Website](https://www.adme.com.uy/controlpanel.php), generation data hosting
   [archive (= "old")](https://www.adme.com.uy/gpf_historico.php) and [current (= "new")](https://www.adme.com.uy/panelControl/gpf.php)
 - Requirements: public, no authentication needed
+- License: probably the Licencia de Datos Abiertos – Uruguay, which allows any use including
+  adaptation and redistribution if the provider, license, dataset and changes are named.
+  [ADME publishes its open data](https://www.adme.com.uy/datosabiertos.html) under
+  [Decreto 54/017](https://www.impo.com.uy/bases/decretos/54-2017), whose Annex I (§4) holds
+  this license, but names no license itself.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -543,7 +568,12 @@ Energy extension:
   1. Create account for the OpenElectricity platform via the [sign-up](https://platform.openelectricity.org.au/sign-up)
   2. Go to Dashboard > API Keys > "+ Create New Key". This is your API token.
 - Limits: for 5-min data, max 8 days at once; for hourly data, max 32 days at once
-- License: [CC BY-NC 4.0](https://docs.openelectricity.org.au/api-reference/overview#data-licence)
+- License: **restricted**. [CC BY-NC 4.0](https://platform.openelectricity.org.au/license),
+  but the [terms of service](https://platform.openelectricity.org.au/terms) (§4, version of
+  2026-10-11) also forbid bulk redistribution and the training or evaluation of machine
+  learning models, except with an Enterprise plan or a written agreement. AEMO itself
+  [permits any use](https://www.aemo.com.au/privacy-and-legal-notices/copyright-permissions)
+  of its own material with attribution.
 
 **Download & data structure**
 - Spatial resolution: per generation unit (plant)
@@ -627,6 +657,8 @@ Energy extension:
 **Access**
 - Website: [EA Te-Mana-Hiko power data](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)
 - Requirements: public, no authentication needed
+- License: [CC BY 4.0](https://www.ea.govt.nz/copyright-disclaimer-transparency/), crediting
+  the Electricity Authority
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -676,6 +708,9 @@ Energy extension:
   "You can use the downloaded figures and data freely.
   However, when citing, please use the credit notation in the following form: [...]"
 
+  Modification and redistribution aren't mentioned, nor are the terms of the original data
+  (from Japan's TSOs and OCCTO). The website's footer reserves all rights.
+
 **Download & data structure**
 - Spatial resolution: per [region](https://github.com/EnergyBench-Association/RenewBench-Crawler/blob/main/rbc/energy/rei/downloader.py#L28)
   (!)
@@ -710,6 +745,10 @@ Energy extension:
 - JSON endpoint: [Generation data](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json)
 - Example parser: [electricitymaps Taipower parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)
 - Requirements: public, no authentication needed
+- License: [Open Government Data License 1.0](https://data.gov.tw/en/license) (any use with
+  attribution, compatible with CC BY 4.0) for the live data's
+  [data.gov.tw version](https://data.gov.tw/dataset/8931). The terms of the JSON endpoint
+  above, on Taipower's own website, are unchecked.
 
 **Download & data structure**
 - Spatial resolution: per plant
