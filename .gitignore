@@ -149,6 +149,7 @@ venv.bak/
 
 # General stuff
 outputs*/
+coordinate_resources/
 .DS_Store
 
 # Spyder project settings
@@ -213,5 +214,10 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# Slurm job logs
+# Claude stuff:
+.claude/
+REFACTOR_CONTEXT_CHECKPOINT.md
+rbc/testdata
+
+# Slurm job logs (scripts/energy/*.sbatch)
 logs/
