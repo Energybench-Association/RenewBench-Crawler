@@ -458,7 +458,7 @@ class EnergyStacBuilder:
                         self.storage, self.release, self.snapshot
                     ),
                     "description": f"All entities' data: 'values[entity_id, time]', "
-                    f"{self.dataset.values.lower()}.",
+                    f"{self.dataset.values[:1].lower()}{self.dataset.values[1:]}.",
                 }
             },
             "links": [
@@ -497,6 +497,17 @@ class EnergyStacBuilder:
             "created": created,
             "title": row["entity_name"],
             "version": self.release,
+            "cube:dimensions": {  # the Item's slice of the Collection's time axis
+                "time": {
+                    "type": "temporal",
+                    "description": "Start of the time step (UTC).",
+                    "extent": [
+                        _utc_to_iso(row["start"]),
+                        _utc_to_iso(row["end"] - pd.Timedelta(self.tres_iso)),
+                    ],
+                    "step": self.tres_iso,
+                }
+            },
         }
         for name in ENERGY_FIELDS:
             value = row.get(name)
@@ -529,7 +540,7 @@ class EnergyStacBuilder:
         return {
             "type": "Feature",
             "stac_version": STAC_VERSION,
-            "stac_extensions": [VERSION_EXT, ENERGY_EXT],
+            "stac_extensions": [VERSION_EXT, ENERGY_EXT, DATACUBE_EXT],
             "id": row["id"],
             "collection": self.cid,
             "geometry": geometry,
@@ -584,9 +595,10 @@ def write_stac(out_dir: Path, collection: JSON, items: list[JSON]) -> Path:
     """
     folder = Path(out_dir, collection["id"])
     Path(folder, "items").mkdir(parents=True, exist_ok=True)
-    Path(folder, "collection.json").write_text(json.dumps(collection, indent=2))
+
+    _write_json(path=Path(folder, "collection.json"), obj=collection)
     for item in items:
-        Path(folder, "items", f"{item['id']}.json").write_text(json.dumps(item))
+        _write_json(path=Path(folder, "items", f"{item['id']}.json"), obj=item)
     logger.info(f"Wrote STAC Collection and {len(items)} Items to {folder}")
     return folder
 
@@ -699,3 +711,13 @@ def _utc_to_iso(ts: pd.Timestamp) -> str:
     """
     utc = ts.tz_localize("UTC") if ts.tzinfo is None else ts.tz_convert("UTC")
     return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _write_json(path: Path, obj: JSON) -> None:
+    """Write a STAC record as indented UTF-8 JSON, non-ASCII as is ("Ó", not escaped).
+
+    Args:
+        path (Path): The file to write.
+        obj (JSON): The record.
+    """
+    path.write_text(json.dumps(obj, indent=2, ensure_ascii=False), encoding="utf-8")

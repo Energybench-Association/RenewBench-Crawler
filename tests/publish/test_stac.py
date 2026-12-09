@@ -109,6 +109,12 @@ def test_items_carry_the_energy_fields_and_data_asset() -> None:
     assert "energy:generation_capacity" not in b["properties"]  # NaN left out
     assert b["properties"]["energy:hybrid_fuel_types"] == ["gas", "oil"]
     assert a["properties"]["start_datetime"] == "2024-01-01T03:00:00Z"
+    assert a["properties"]["cube:dimensions"]["time"] == {
+        "type": "temporal",
+        "description": "Start of the time step (UTC).",
+        "extent": ["2024-01-01T03:00:00Z", "2024-02-01T02:00:00Z"],  # last step's start
+        "step": "PT1H",
+    }
     assert a["assets"]["data"] == {
         "href": "https://data.example.org/energybench/energy/op/PT1H/repository",
         "type": "application/vnd.icechunk",
@@ -160,6 +166,8 @@ def test_collection_describes_the_repository() -> None:
     coll, items = _built()
 
     assert coll["assets"]["data"]["icechunk:snapshot"] == "SNAP"
+    description = coll["assets"]["data"]["description"]
+    assert description.endswith("hourly gross generation (MW).")  # unit's case kept
     assert "icechunk:entity_id" not in coll["assets"]["data"]
     assert coll["item_assets"]["data"]["type"] == "application/vnd.icechunk"
     assert coll["cube:dimensions"]["entity_id"]["values"] == ENTITIES
@@ -337,11 +345,15 @@ def test_ege_without_geometry_raises() -> None:
 
 
 def test_write_stac(tmp_path: Path) -> None:
-    """Happy path: one folder per Collection, one JSON file per Item."""
+    """Happy path: one folder per Collection, one indented UTF-8 JSON file per Item."""
     coll, items = _built()
+    items[0]["properties"]["title"] = "CONSTITUCIÓN"
     folder = stac.write_stac(tmp_path, coll, items)
     assert json.loads(Path(folder, "collection.json").read_text())["id"] == coll["id"]
     assert sorted(p.stem for p in Path(folder, "items").iterdir()) == ["op_a", "op_b"]
+    text = Path(folder, "items", "op_a.json").read_text(encoding="utf-8")
+    assert text.startswith('{\n  "type"')
+    assert '"CONSTITUCIÓN"' in text  # not escaped
 
 
 def test_drop_stac_replaces_a_waiting_release(tmp_path: Path) -> None:
