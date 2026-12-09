@@ -94,7 +94,12 @@ ONS_DATASET = DatasetInfo(
 class OnsProcessor(EnergyProcessor):
     """ONS data processor (s. `EnergyProcessor`).
 
-    ONS has no registry of its own: coordinate finding locates all its EGEs.
+    This processor implements the following abstract methods / hooks:
+    - ✘ _get_own_coordinates: ONS has no registry of its own, solely uses coordinate finding.
+    - ✔ _clean_file: Data checks (MODE_COL values).
+    - ✔ _prepare_for_zarr: Data reformatting (timestamps).
+    - ✔ _get_stac_fields: Metadata formatting.
+    - ✔ _get_own_ids: Include second type of ID (CEG).
 
     Attributes:
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
@@ -257,15 +262,17 @@ class OnsProcessor(EnergyProcessor):
     ) -> pd.DataFrame:
         """Give each EGE's ONS-specific STAC fields (the rest: s. `EnergyProcessor`).
 
-        - "entity_type": the mode's (s. ENTITY_TYPES_TO_STAC): "portfolio" for a group
-          of plants without a point (several sites), "group" for a single plant that is
-          part of a facility (s. `EntityTypeDefiner.find_groups`, by CEG or by name and
-          location), else "facility" (s. STAC_DEFAULTS)
-        - "facility_name": the facility such a part belongs to
-        - "fuel_type", "fuel_subtype", "hybrid_fuel_types": "nom_tipousina" and
+        - "entity_name": orig. "nom_estado"
+        - "fuel_type"(s): orig. "nom_tipousina" and
           "nom_tipocombustivel" mapped to STAC's vocabulary (s. FUELS_TO_STAC)
-        - "measurement_type": the mode's (s. MEASUREMENT_TYPES_TO_STAC), e.g.
-          "forecast_output" for Tipo III plants and their groups
+        - "entity_type": based on orig. "cod_modalidadeoperacao" (s. ENTITY_TYPES_TO_STAC)
+            "portfolio" for a group of plants without a point (several sites),
+            "group" for a single plant that is part of a facility
+            (s. `EntityTypeDefiner.find_groups`, by CEG or by name and location),
+            "facility" in all other cases (s. STAC_DEFAULTS)
+        - "facility_name": based on orig. "nom_estado"
+        - "measurement_type": based on orig. "cod_modalidadeoperacao" (s. MEASUREMENT_TYPES
+            _TO_STAC), e.g. "forecast_output" for Tipo III plants and their groups
         - "ceg": ANEEL's code where ONS gives a valid one (for `_get_own_ids`)
         ONS provides no operator, capacity or status, so these stay empty.
 

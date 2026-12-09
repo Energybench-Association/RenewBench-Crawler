@@ -33,11 +33,12 @@ class CenCoordinateRegistry:
     Attributes:
         token (str): The CEN API token.
         cache_dir (Path): Path to the cache directory.
+        year (int): The current year.
         df_registry (pd.DataFrame): Plant registry with lat/lon, one row per EGE ID.
     """
 
     def __init__(self, token: str, cache_dir: Path):
-        """Initialize the CEN EGE registry processor.
+        """Initialize the CEN EGE registry for coordinate finding during processing.
 
         Loads the registry from cache ('centrales_<year>.csv' in cache_dir) if present,
         otherwise downloads it fresh. The cache holds the API's fields as delivered, so
@@ -65,7 +66,7 @@ class CenCoordinateRegistry:
             df.to_csv(cache_path, index=False)
             logger.info(f"Cached CEN EGE registry to: {cache_path}")
 
-        self.df_registry = add_latlon(df)
+        self.df_registry = self._add_latlon(df)
 
     def fetch_registry(self) -> pd.DataFrame:
         """Download the CEN EGE registry, keeping the API's fields as delivered.
@@ -132,29 +133,29 @@ class CenCoordinateRegistry:
 
         return df.drop_duplicates("id_central").reset_index(drop=True)
 
+    @staticmethod
+    def _add_latlon(df: pd.DataFrame) -> pd.DataFrame:
+        """Add lat/lon (WGS84) columns, converted from the registry's UTM fields.
 
-def add_latlon(df: pd.DataFrame) -> pd.DataFrame:
-    """Add lat/lon (WGS84) columns, converted from the registry's UTM fields.
+        Args:
+            df (pd.DataFrame): Registry rows with the API's UTM fields, as text.
 
-    Args:
-        df (pd.DataFrame): Registry rows with the API's UTM fields, as text.
+        Returns:
+            pd.DataFrame: The rows with 'lat' and 'lon' added (empty where not convertible).
+        """
+        latlon = [
+            utm_to_latlon(east, north, zone)
+            for east, north, zone in zip(
+                df["coordenada_este"], df["coordenada_norte"], df["zona_huso"]
+            )
+        ]
+        df = df.assign(lat=[lat for lat, _ in latlon], lon=[lon for _, lon in latlon])
 
-    Returns:
-        pd.DataFrame: The rows with 'lat' and 'lon' added (empty where not convertible).
-    """
-    latlon = [
-        utm_to_latlon(east, north, zone)
-        for east, north, zone in zip(
-            df["coordenada_este"], df["coordenada_norte"], df["zona_huso"]
+        logger.info(
+            f"Loaded {len(df)} EGEs from CEN coordinate registry, "
+            f"{int(df['lat'].notna().sum())} with valid coordinates."
         )
-    ]
-    df = df.assign(lat=[lat for lat, _ in latlon], lon=[lon for _, lon in latlon])
-
-    logger.info(
-        f"Loaded {len(df)} EGEs from CEN coordinate registry, "
-        f"{int(df['lat'].notna().sum())} with valid coordinates."
-    )
-    return df
+        return df
 
 
 def utm_to_latlon(easting, northing, zone) -> tuple[float | None, float | None]:

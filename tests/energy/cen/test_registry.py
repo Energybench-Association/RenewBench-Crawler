@@ -9,7 +9,7 @@ import pytest
 from requests import exceptions
 
 from rbc.energy.cen import registry
-from rbc.energy.cen.registry import CenCoordinateRegistry, add_latlon, utm_to_latlon
+from rbc.energy.cen.registry import CenCoordinateRegistry, utm_to_latlon
 from rbc.energy.utils.downloading import MAX_RETRIES
 from rbc.utils.errors import DataStructureError
 
@@ -130,7 +130,7 @@ def test_add_latlon_keeps_unconvertible_rows() -> None:
     """Happy path: every registry row stays, with coordinates only where convertible."""
     df = pd.DataFrame([_api_row(1, *ANTOFAGASTA), _api_row(2, None, "7460000", "19K")])
 
-    out = add_latlon(df)
+    out = CenCoordinateRegistry._add_latlon(df)
 
     assert len(out) == 2
     assert (out.loc[0, "lat"], out.loc[0, "lon"]) == pytest.approx(

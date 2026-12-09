@@ -15,7 +15,7 @@ FUELTYPE_BASE_MAPPING = {
     "Eólica": "wind",
     "Solar": "solar",
     "BESS": "battery energy storage system",
-    # subtypes for thermal
+    # subtypes for Térmica (thermal)
     "Diésel": "diesel oil",
     "Fuel Oil": "fuel oil",
     "Carbón": "coal",
@@ -26,10 +26,10 @@ FUELTYPE_BASE_MAPPING = {
     "Termosolar": "concentrated solar power, CSP",
     "PetCoke": "petroleum coke, petcoke",
     "GLP": "liquefied petroleum gas, LPG",
-    # subtypes for hydro
+    # subtypes for Hidráulica (hydro)
     "Embalse": "hydro dam reservoir",
     "Pasada": "hydro river",
-    # subtypes for BESS
+    # subtypes for BESS (battery storage)
     "Inyección": "battery storage discharge injection",
     "Retiro": "battery storage charge withdrawal",
 }
@@ -112,9 +112,9 @@ FUELS_TO_STAC: dict[RawFuel, Fuel] = {
 # Manual map: CEN's combination w/o fuel → each EGE's own STAC fuel, by its global ID
 FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuel]] = {
     ("Térmica", "Cogeneración"): {  # combined heat and power
-        "cen-397": Fuel("wasteheat", "chp"),  # PLANTA DE ACIDO SULFURICO MEJILLONES
-        "cen-1844": Fuel("biomass", "chp"),  # ARAUCO MAPA (pulp mill)
-        "cen-1907": Fuel("biomass", "chp"),  # NUEVA ALDEA (pulp mill, black liquor)
+        "cen-397": Fuel("wasteheat", "chp"),  # PLANTA DE ACIDO SULFURICO (s. [1])
+        "cen-1844": Fuel("biomass", "chp"),  # ARAUCO MAPA (s. [2])
+        "cen-1907": Fuel("biomass", "chp"),  # NUEVA ALDEA (s. [3])
     },
 }
 
@@ -131,3 +131,20 @@ STATUSES_TO_STAC = {
     "En Construcción": "under_construction",
     "Fuera de Servicio": "inactive",  # out of service (the registry has no "retired")
 }
+
+# ===========================================================================
+# SOURCES FOR DEFINITIONS
+# ===========================================================================
+# [1]: "cen-397" ("TER PLANTA DE ACIDO SULFURICO MEJILLONES") = steam from acid process' heat
+# Source: SMA inspection report DFZ-2024-80-II-RCA, 2024-06, p. 2 (PDF p. 3), section 1:
+# "vapor producido al recuperar el calor de los procesos propios de la planta"
+# https://snifa.sma.gob.cl/General/Descargar/1104370862
+
+# [2]: "cen-1844" ("TER ARAUCO MAPA") = wood/forest biomass (chp: CEN's "Cogeneración")
+# Source: GEM ("bioenergy: wood & other biomass (solids)") ; Arauco, 2018
+# https://www.gem.wiki/Arauco_power_station
+# https://arauco.com/mo/?p=5824
+
+# [3]: "cen-1907" ("TER NUEVA ALDEA") = biomass (chp: CEN's "Cogeneración")
+# Source: OSM (power=plant, plant:source=biomass, operator=Arauco Bioenergía)
+# https://www.openstreetmap.org/way/1203909128
