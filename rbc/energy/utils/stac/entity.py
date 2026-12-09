@@ -12,12 +12,12 @@ from collections.abc import Mapping
 from itertools import combinations
 from typing import cast
 
-import numpy as np
 import pandas as pd
 
 from rbc.coordinates.mappings import OPERATOR_METADATA
 from rbc.coordinates.utils.tokenizer import NORM_GENERIC_UNIT_TOKENS, NameTokenizer
 from rbc.coordinates.utils.values import normalize_name
+from rbc.energy.utils.spatial import MAX_SITE_KM, get_distance_km
 from rbc.energy.utils.stac.base import FieldDefiner
 
 # Set: energy:entity_type values STAC Items may be defined as
@@ -25,7 +25,6 @@ ENTITY_TYPES = frozenset(
     {"unit", "group", "facility", "portfolio", "region", "unknown"}
 )
 
-MAX_KM: float = 1.0  # how far apart parts of a facility linked by name may lie
 UNIT_TOKENS = frozenset(NORM_GENERIC_UNIT_TOKENS)  # e.g. "bloco"=never in facility_name
 
 
@@ -77,7 +76,7 @@ class EntityTypeDefiner(FieldDefiner):
         different names (an identical name is the same EGE listed again, not a part;
         roman unit numerals count as numbers), and
         - share a project code (e.g. ANEEL's CEG), or
-        - share their name's discriminator words and lie within MAX_KM.
+        - share their name's discriminator words and lie within MAX_SITE_KM.
         A facility joins all EGEs linked to each other, also through others (A-B, B-C).
         Its name runs from the first to the last discriminator word all its parts share
         (s. `_name_facility`), else, if linked by a code, it is the name of the part
@@ -165,7 +164,7 @@ class EntityTypeDefiner(FieldDefiner):
 
         Returns:
             bool: True if both report in a common period, under different names, and
-                (if linked by name) lie within MAX_KM.
+                (if linked by name) lie within MAX_SITE_KM.
         """
         if not a["active_periods"] & b["active_periods"]:
             return False  # one after the other: the same EGE renamed, not both subparts
@@ -176,8 +175,8 @@ class EntityTypeDefiner(FieldDefiner):
         if not by_name:
             return True
 
-        located = a[["lat", "lon"]].notna().all() and b[["lat", "lon"]].notna().all()
-        return bool(located and self._get_distance_km(a, b) <= MAX_KM)
+        km = get_distance_km((a["lat"], a["lon"]), (b["lat"], b["lon"]))
+        return km is not None and km <= MAX_SITE_KM  # None: one isn't located
 
     def _name_facility(self, members: pd.DataFrame, linked_by_code: bool) -> str | None:
         """Name a facility after the discriminator words its parts share, else its largest.
@@ -249,24 +248,6 @@ class EntityTypeDefiner(FieldDefiner):
             and all(kind == "generic" for kind in wt.types)
             and not set(wt.tokens) & UNIT_TOKENS
         )
-
-    @staticmethod
-    def _get_distance_km(a: pd.Series, b: pd.Series) -> float:
-        """Give the great-circle distance between two EGEs' points in km.
-
-        Args:
-            a (pd.Series): One EGE, with "lat" and "lon".
-            b (pd.Series): The other EGE.
-
-        Returns:
-            float: Their distance in km.
-        """
-        lat1, lon1, lat2, lon2 = np.radians([a["lat"], a["lon"], b["lat"], b["lon"]])
-        h = (
-            np.sin((lat2 - lat1) / 2) ** 2
-            + np.cos(lat1) * np.cos(lat2) * np.sin((lon2 - lon1) / 2) ** 2
-        )
-        return float(2 * 6371.0 * np.arcsin(np.sqrt(h)))  # earth's radius = 6371 km
 
 
 def entity_ids(df_ege_locators: pd.DataFrame, own: dict[str, pd.Series]) -> pd.Series:

@@ -7,6 +7,7 @@ modules and utility helpers.
 
 from typing import Literal, NotRequired, TypedDict
 
+from rbc.energy.aeso.mappings import FUELTYPE_MAPPING as AESO_FUEL_MAPPINGS
 from rbc.energy.cen.mappings import EGE_NAME_TRANSLATIONS as CEN_NAME_TRANSLATIONS
 from rbc.energy.cen.mappings import FUELTYPE_MAPPING as CEN_FUEL_MAPPINGS
 from rbc.energy.entsoe.mappings import EGE_NAME_TRANSLATIONS as ENTSOE_NAME_TRANSLATIONS
@@ -69,10 +70,14 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
         fuel_col="unit_fueltech_id",
         name_matchable=False,  # its generation data already carries lat/lon per EGE
     ),
-    "aeso": OperatorInfo(  # todo: check if other name_str_style def required
+    "aeso": OperatorInfo(
         country="Canada",
         name_col="Asset Name",
+        name_str_style="real",  # once code_col prefix is removed ('AFG1 ...')
+        code_col="Asset Short Name",
         fuel_col="Fuel Type",
+        fuel_sub_col="Sub Fuel Type",
+        fuel_mapping=AESO_FUEL_MAPPINGS,
         name_matchable=True,
     ),
     "cen": OperatorInfo(

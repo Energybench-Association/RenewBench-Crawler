@@ -66,6 +66,8 @@ def main() -> None:
     overrides = parse_key_value_pairs(args.cfg_options) if args.cfg_options else None
 
     cfg = load_config(source=SOURCE, overrides=overrides)
+    if cfg.access is None:
+        raise ValueError("Downloading needs a box token: -o access.api_key=<token>")
     setup_logging(output_dir=cfg.paths.dst_dir_raw)
     logger.info(f"Flags for download:\n{pformat(vars(args), sort_dicts=False)}")
     logger.info(f"Config schema for download:\n{pformat(dict(cfg), sort_dicts=False)}")

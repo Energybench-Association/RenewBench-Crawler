@@ -73,6 +73,22 @@ def _rows(*rows: tuple[str, str, str | None]) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["id", "fuel_type", "fuel_subtype"])
 
 
+@pytest.mark.parametrize("per_ege", [False, True])
+def test_fuel_burning_several_makes_a_hybrid(per_ege: bool) -> None:
+    """Happy path: one reported fuel mapped to several STAC fuels (co-firing) = hybrid.
+
+    Same for a fuel mapped for all EGEs reporting it and one mapped for one EGE only.
+    """
+    hybrid = (Fuel("coal"), Fuel("gas"))
+    definer = (
+        FuelTypeDefiner({}, {("DUAL FUEL", None): {"op-1": hybrid}})
+        if per_ege
+        else FuelTypeDefiner({("DUAL FUEL", None): hybrid})
+    )
+    out = definer.map(_rows(("op-1", "DUAL FUEL", None)))
+    assert out.loc["op-1"].tolist() == ["hybrid", None, ["coal", "gas"]]
+
+
 def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
     """Happy path: spellings map alike, two fuel types make a hybrid, an EGE its own."""
     out = DEFINER.map(

@@ -1,11 +1,13 @@
 """STAC GEOMETRY.
 
 Operator-neutral rules for the STAC Items' geometry (GeoJSON, a core STAC field): an EGE's
-point where its coordinates are known, else its region's or its country's polygon.
+own geometry where the operator gives one, else its point where its coordinates are known,
+else its region's or its country's polygon.
 """
 
 import pandas as pd
 from shapely.geometry import mapping
+from shapely.geometry.base import BaseGeometry
 
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 
@@ -15,11 +17,13 @@ def geometries(
 ) -> pd.Series:
     """Give each EGE the smallest geometry its location is certain to, as GeoJSON.
 
-    A point where coordinates were found, else its region's polygon where the region is
-    known (s. Natural Earth), else its country's polygon.
+    The operator's own geometry where it gives one (e.g. an AESO asset's sites as a
+    MultiPoint), else a point where coordinates were found, else its region's polygon where
+    the region is known (s. Natural Earth), else its country's polygon.
 
     Args:
-        df_stac (pd.DataFrame): EGEs in the STAC_COLS layout ("lat", "lon", "region").
+        df_stac (pd.DataFrame): EGEs in the STAC_COLS layout ("geometry" as a shapely
+            geometry where the operator gives one, "lat", "lon", "region").
         country (str): The operator's country, e.g. "Chile".
         region_reg (RegionRegistry | None): Natural Earth region lookup for polygons.
 
@@ -31,8 +35,12 @@ def geometries(
     """
     shapes: dict = {}  # polygons are shared by many EGEs: look each up once
     out = []
-    for lat, lon, region in zip(df_stac["lat"], df_stac["lon"], df_stac["region"]):
-        if pd.notna(lat) and pd.notna(lon):
+    for own, lat, lon, region in zip(
+        df_stac["geometry"], df_stac["lat"], df_stac["lon"], df_stac["region"]
+    ):
+        if isinstance(own, BaseGeometry):
+            out.append(mapping(own))
+        elif pd.notna(lat) and pd.notna(lon):
             out.append({"type": "Point", "coordinates": [lon, lat]})
         elif (
             pd.notna(region)

@@ -1,0 +1,77 @@
+"""AESO MAPPINGS."""
+
+from rbc.energy.utils.stac.fuel import Fuel, Fuels, RawFuel
+
+# ---------------------------------------------------------------------------
+# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# ---------------------------------------------------------------------------
+# ======= FUEL TYPES =======
+# Map: AESO's 'Fuel Type' and 'Sub Fuel Type' → fuel words the locators use
+FUELTYPE_MAPPING = {
+    # main types
+    "COAL": "coal",
+    "DUAL FUEL": "coal, natural gas",  # coal units converted to co-fire gas (s. [1])
+    "ENERGY STORAGE": "battery energy storage system",
+    "GAS": "natural gas",  # has subtypes e.g. cogeneration (s. "subtypes for GAS")
+    "HYDRO": "hydro",
+    "SOLAR": "solar",
+    "WIND": "wind",
+    "OTHER": "thermal",  # has subtypes e.g. biomass, gas, oil (s. "subtypes for OTHER")
+    # subtypes for GAS
+    "COGENERATION": "natural gas cogeneration, combined heat and power, CHP",
+    "COMBINED_CYCLE": "natural gas combined cycle",
+    "SIMPLE_CYCLE": "natural gas simple cycle",
+    "GAS_FIRED_STEAM": "natural gas steam",
+    # subtypes for OTHER
+    "Biomass": "biomass",
+    "Wood/Refuse": "biomass wood",
+    "Gas": "natural gas",
+    "Gas cogen": "natural gas cogeneration, combined heat and power, CHP",
+    "Oil/Gas": "oil, natural gas",
+    # "Composite" names no fuel: left to the main type (Swan Hills: gas, geothermal)
+}
+
+
+# ---------------------------------------------------------------------------
+# STAC Definitions (the energy extension's vocabulary)
+# ---------------------------------------------------------------------------
+# ======= FUEL TYPES =======
+# Map: AESO's ('Fuel Type', 'Sub Fuel Type') → STAC fuel(s), several = hybrid
+FUELS_TO_STAC: dict[RawFuel, Fuels] = {
+    ("COAL", "COAL"): Fuel("coal"),
+    ("DUAL FUEL", "DUAL FUEL"): (Fuel("coal"), Fuel("gas")),  # gas-/coal-fired (s. [1])
+    ("ENERGY STORAGE", "ENERGY STORAGE"): Fuel("storage"),
+    ("GAS", "COGENERATION"): Fuel("gas"),
+    ("GAS", "COMBINED_CYCLE"): Fuel("gas"),
+    ("GAS", "SIMPLE_CYCLE"): Fuel("gas"),
+    ("GAS", "GAS_FIRED_STEAM"): Fuel("gas"),  # former coal units, converted (s. [1])
+    ("HYDRO", "HYDRO"): Fuel("hydro"),  # unknown if dam or river
+    ("OTHER", "Biomass"): Fuel("biomass"),
+    ("OTHER", "Wood/Refuse"): Fuel("biomass"),  # wood waste of pulp and saw mills
+    ("OTHER", "Gas"): Fuel("gas"),
+    ("OTHER", "Gas cogen"): Fuel("gas"),
+    ("OTHER", "Oil/Gas"): (Fuel("oil"), Fuel("gas")),
+    ("SOLAR", "SOLAR"): Fuel("solar"),
+    ("WIND", "WIND"): Fuel("wind"),
+}
+# Manual map: AESO's combination w/o fuel → each EGE's own STAC fuel, by its global ID
+FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuels]] = {
+    ("OTHER", "Composite"): {
+        "aeso-srl1": (
+            Fuel("geothermal"),
+            Fuel("gas"),
+        ),  # Swan Hills Geothermal (s. [2])
+    },
+}
+
+# ===========================================================================
+# SOURCES FOR DEFINITIONS
+# ===========================================================================
+# [1]: "DUAL FUEL" = "coal-fired [...] operate as either natural gas- or coal-fired, or both"
+# Source: AESO's 2020 Annual Market Statistics report, p. 2, footnote 3
+# https://www.aeso.ca/assets/Uploads/2020-Annual-Market-Stats-Final.pdf
+
+# [2]: "aeso-srl1" ("Swan Hills Geothermal") = hybrid natural gas and geothermal
+# Source: Canada Energy Regulator, Market Snapshot 2023 ; GEM
+# https://neb-one.gc.ca/en/data-analysis/energy-markets/market-snapshots/2023/market-snapshot-geothermal-power-stable-low-carbon-what-is-potential-canada.html
+# https://www.gem.wiki/Swan_Hills_Co-Production_geothermal_power_plant

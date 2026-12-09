@@ -162,12 +162,13 @@ class AesoConfig(PathValidation, AccessValidation, BaseModel):
     Attributes:
         source (Literal): Name of the data source.
         paths (Paths): Paths pydantic model for paths.
-        access (AccessAPI): Access pydantic model for access settings.
+        access (AccessAPI | None): Access pydantic model for access settings
+            during download (the box token), none for processing.
     """
 
     source: Literal["aeso"] = "aeso"
     paths: Paths
-    access: AccessAPI
+    access: AccessAPI | None = None
 
 
 class CenConfig(PathValidation, AccessValidation, BaseModel):

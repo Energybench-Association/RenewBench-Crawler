@@ -429,9 +429,10 @@ class EnergyProcessor(ABC):
 
         Shared by all operators: "id" and "entity_name" from coordinate finding's output,
         one row per EGE, "entity_ids" (the operator's own, s. `_get_own_ids`, and the
-        locator's that located it), "lat", "lon", "region" and "geometry" (a point, else
-        the region's/country's polygon). The rest comes from `_get_stac_fields`, and
-        STAC_DEFAULTS where it gives none.
+        locator's that located it), "lat", "lon", "region" and "geometry" (the operator's
+        own from `_get_stac_fields` if given, else a point, else the region's/country's
+        polygon). The rest comes from `_get_stac_fields`, and STAC_DEFAULTS where it gives
+        none.
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returns them, with

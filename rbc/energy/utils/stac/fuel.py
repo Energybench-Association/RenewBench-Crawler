@@ -5,6 +5,7 @@ energy:fuel_subtype, energy:hybrid_fuel_types), applied to an operator's EGEs be
 become STAC Items.
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 import pandas as pd
@@ -51,6 +52,7 @@ class Fuel:
 
 
 RawFuel = tuple[str, str | None]  # Sysops's original reported fuel (type, subtype)
+Fuels = Fuel | tuple[Fuel, ...]  # one STAC fuel, or several for a hybrid
 
 
 class FuelTypeDefiner:
@@ -62,26 +64,28 @@ class FuelTypeDefiner:
     punctuation) before being compared, as operators may spell the same fuel in several ways.
 
     Attributes:
-        fuels (dict[Hashable, Fuel]): Map of normalized reported fuels (type, subtype) →
-            its STAC fuel.
-        fuels_per_ege (dict[Hashable, dict[str, Fuel]]): Map of normalized reported
-            non-classifiable fuels (type, subtype) → each EGE's STAC fuel by its ID.
+        fuels (dict[Hashable, Fuels]): Map of normalized reported fuels (type, subtype) →
+            its STAC fuel (or several if it's a hybrid).
+        fuels_per_ege (dict[Hashable, Mapping[str, Fuels]]): Map of normalized reported
+            non-classifiable fuels (type, subtype) → each EGE's STAC fuel(s) by its ID.
     """
 
     def __init__(
         self,
-        fuels: dict[RawFuel, Fuel],
-        fuels_per_ege: dict[RawFuel, dict[str, Fuel]] | None = None,
+        fuels: Mapping[RawFuel, Fuels],
+        fuels_per_ege: Mapping[RawFuel, Mapping[str, Fuels]] | None = None,
     ) -> None:
         """Initialize the definer with the operator's fuels.
 
         Args:
-            fuels (dict[RawFuel, Fuel]): Map of reported, classifiable fuels (type, subtype)
-                → their STAC equivalents.
-            fuels_per_ege (dict[RawFuel, dict[str, Fuel]] | None, optional): Nested map of
-                reported non-classifiable fuels (type, subtype) → the EGE's global IDs and
-                their specific STAC fuels. This is for fuels that aren't proper types in
-                themselves (e.g. cogeneration) and EGEs that report them. Defaults to None.
+            fuels (Mapping[RawFuel, Fuels]): Map of reported, classifiable fuels (type,
+                subtype) → their STAC equivalents. If several are provided, it's a hybrid
+                (e.g. AESO's "Oil/Gas": (Fuel("oil"), Fuel("gas"))).
+            fuels_per_ege (Mapping[RawFuel, Mapping[str, Fuels]] | None, optional):
+                Nested map of reported non-classifiable fuels (type, subtype) → the EGE's
+                global IDs and their specific STAC fuel(s), several = hybrid. This is for
+                fuels that aren't proper types in themselves (e.g. cogeneration) and EGEs
+                that report them. Defaults to None.
         """
         self.fuels = normalize_keys(fuels)
         self.fuels_per_ege = normalize_keys(fuels_per_ege or {})
@@ -114,17 +118,23 @@ class FuelTypeDefiner:
                 sub if isinstance(sub, str) else None,
             )
             key = normalize_key(raw)
+            fuel: Fuels | None
+
             if key in self.fuels_per_ege:
                 fuel = self.fuels_per_ege[key].get(ege_id)
                 if fuel is None:
                     unknown.add((*raw, ege_id))  # as the operator spells it
                     continue
+
             elif key in self.fuels:
                 fuel = self.fuels[key]
+
             else:
                 unknown.add(raw)
                 continue
-            rows.append((ege_id, fuel.type, fuel.subtype))
+
+            for f in fuel if isinstance(fuel, tuple) else (fuel,):
+                rows.append((ege_id, f.type, f.subtype))
 
         if unknown:
             listed = sorted(unknown, key=str)

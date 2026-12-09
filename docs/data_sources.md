@@ -13,7 +13,7 @@ RenewBench-Crawler package.
 | **Europe**               | ENTSO-e  | downloader &check;                      | hourly/higher; per plant | API token         | [TP](https://transparency.entsoe.eu/), [API guide](https://transparencyplatform.zendesk.com/hc/en-us/sections/12783116987028-Restful-API-integration-guide),<br> [API how-to](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188-How-to-get-security-token)                                     |
 | **Turkey**               | EPIAS    | downloader &check;                      | hourly; per plant        | Login credentials | [TP](https://seffaflik.epias.com.tr/home), [Docs](https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html),<br> [Registration form](https://kayit.epias.com.tr/epias-transparency-platform-registration-form)                                                                                       |
 | **USA**                  | EIA      | downloader &check;                      | hourly; per company      | API token         | [API browser](https://www.eia.gov/opendata/browser/), [API docs](https://www.eia.gov/opendata/documentation.php),<br> [API registration form](https://www.eia.gov/opendata/register.php)                                                                                                                               |
-| **Canada<br> (Alberta)** | AESO     | downloader &check;                      | hourly/5 min; per plant  | `box` API token   | [Website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/), [Data hosting](https://aeso.app.box.com/s/qofgn9axnnw6uq3ip1goiq2ngb11txe5/folder/196731538687), <br> [API how-to](https://developer.box.com/guides/authentication/tokens/developer-tokens) (s. details!) |
+| **Canada<br> (Alberta)** | AESO     | downloader &check;<br>processor &check; | hourly/5 min; per plant  | `box` API token   | [Website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/), [Data hosting](https://aeso.app.box.com/s/qofgn9axnnw6uq3ip1goiq2ngb11txe5/folder/196731538687), <br> [API how-to](https://developer.box.com/guides/authentication/tokens/developer-tokens) (s. details!) |
 | **Canada<br> (Ontario)** | IESO     | downloader &check;                      | hourly; per plant        | public            | [Website](https://www.ieso.ca/power-data/data-directory)                                                                                                                                                                                                                                                               |
 | **Chile**                | CEN      | downloader &check;<br>processor &check; | hourly; per plant        | API token         | [Website](https://www.coordinador.cl/reportes-y-estadisticas/#Estadisticas), [API site](https://portal.api.coordinador.cl/documentacion?service=sipubv2), <br> [API usage docs](https://cartas.coordinador.cl/download_anexos/66c7447c35635715c87c4271/0)                                                              |
 | **Brazil**               | ONS      | downloader &check;<br>processor &check; | hourly; per plant        | public            | [Website](https://dados.ons.org.br/dataset/geracao-usina-2), Data hosting on AWS S3                                                                                                                                                                                                                                    |
@@ -160,9 +160,12 @@ RenewBench-Crawler package.
      Box` and save.
      - Under `Developer Token`: click the `Generate Developer Token` button or directly
        copy the existing token. This is your API token!
+- Registry: AESO's [Connection Project Map](https://www.aeso.ca/grid/transmission-projects/connection-project-reporting/)
+  has an "Existing Generation" layer: one point per generating unit, with its asset's ID
+  (= `Asset Short Name`) and pool participant, public as an ArcGIS feature layer.
 - License: non-commercial, personal or educational use, "provided that the material is
   not modified" ([terms of use](https://www.aeso.ca/legal/)).
-  Written permission for re-use with changes received on 30.11.2026.
+  Written permission for re-use with changes received on 2026-11-30.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -198,13 +201,52 @@ RenewBench-Crawler package.
 
   `Region` - AESO region the asset is located in
 
+**Processing** (`python -m scripts.energy.aeso_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Access: none needed (the box token is only for downloading).
+- Coordinates: taken from AESO's unit registry first (s. Access), by asset ID. An asset
+  whose units lie more than 1 km apart (e.g. BOW1, the Bow River hydro plants) still counts
+  as located by the registry (its units' mean point, so it isn't matched), and its STAC
+  geometry is its sites (a MultiPoint). Assets not in the registry (retired ones,
+  e.g. Sundance #1-5) are left to [coordinate finding](coordinate_finding.md).
+  Every asset's region is Alberta (AESO's own `Region` is an AESO planning region), except
+  for one registry point outside it (Fort Nelson in BC is on AESO's grid).
+- Names: `Asset Name` without its leading code (`AFG1 APF Athabasca` → `APF Athabasca`),
+  for name matching and STAC.
+- Mappings ([`rbc/energy/aeso/mappings.py`](../rbc/energy/aeso/mappings.py)):
+  - fuel: `Fuel Type`/`Sub Fuel Type` to `FUELS_TO_STAC`; `DUAL FUEL` (coal units
+    co-firing gas) and `OTHER/Oil/Gas` are hybrids. `OTHER/Composite` names no fuel, so
+    its asset's own is listed there (Swan Hills Geothermal: a gas and a geothermal unit,
+    so a hybrid too).
+
+Columns:
+- IDs: `aeso-<Asset Short Name>`, e.g. `aeso-afg1`.
+- Values: `Volume` as reported (the interval's average in MW, so hourly and 5-min values
+  are alike); a storage asset's charging is negative.
+- Time: `Date (MST)` is Mountain Standard Time all year (UTC-7), so it is converted to
+  UTC directly, without DST gaps or repeats. Each file is one local month (`Date (MPT)`,
+  the local clock incl. DST, `America/Edmonton`), checked against `Date (MST)`.
+
 **STAC**
 
+General:
+- `license`: `'proprietary'`, linking AESO's terms of use (s. Access); the Collections'
+  description names both those terms and AESO's written permission for re-use (s. License).
+
+Energy extension:
 - `measurement_type`: `'gross_output'`
   -  According to [their website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/):
     "\[...\] this data is not the same as settlement meter data.
     This data generally represents what was generated at the unit, not necessarily
     what is delivered to the AESO grid."
+- `entity_type`: `'facility'` (an asset); `'portfolio'` for an asset on several sites (s.
+  Coordinates); `'group'` for assets that are parts of one plant (e.g. `Sundance #1` to
+  `#6`, by name and location).
+- `operator`: the registry's pool participant (today's, only for assets it lists).
+- `fuel_type`/`fuel_subtype`: using defined mapping; `generation_capacity` (or
+  `storage_power` for storage): `Maximum Capability`. Both the latest the data reports.
+- `status`: AESO provides none.
 
 </details>
 
