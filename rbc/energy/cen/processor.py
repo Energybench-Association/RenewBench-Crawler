@@ -13,12 +13,12 @@ from rbc.coordinates.mappings import (
     SYSOP_NAME_COL,
 )
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
+from rbc.energy.cen.locator import CenLocator
 from rbc.energy.cen.mappings import (
     FUELS_PER_EGE_TO_STAC,
     FUELS_TO_STAC,
     STATUSES_TO_STAC,
 )
-from rbc.energy.cen.registry import CenCoordinateRegistry
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.stac.status import StatusDefiner
@@ -46,8 +46,8 @@ CEN_COLUMNS = {
     "subtipo_tecnologia": "fuel_subtype",
 }
 
-# Map: relevant registry columns for STAC (API names) → neutral names for processor
-REGISTRY_RENAMES = {
+# Map: relevant location data columns for STAC (API names) → neutral names for processor
+LOCATION_DATA_RENAMES = {
     "id_central": "id",
     "central": "name",
     "estado": "status",
@@ -95,8 +95,10 @@ CEN_DATASET = DatasetInfo(
         "Processing into STAC metadata:\n"
         "- Mappings: technologies, status_def and IDs are mapped to the STAC energy "
         "extension's fields.\n"
-        "- Locations: from CEN's plant registry, else from matching plant names to open "
-        "plant databases (GEM, osm-powerplants, OpenStreetMap)."
+        "- Locations: from CEN's plant information API endpoint "
+        "(https://portal.api.coordinador.cl/documentacion?service=sipubv2#:~:text=%2Fcentrales,centrales), "
+        "else from matching plant names to open plant databases (GEM, osm-powerplants, "
+        "OpenStreetMap)."
     ),
     values="{Tres_verbose} gross generation (MW)",
     countries={"CL": "Chile"},
@@ -109,7 +111,7 @@ class CenProcessor(EnergyProcessor):
     """CEN data processor (s. `EnergyProcessor`).
 
     This processor implements the following abstract methods / hooks:
-    - ✔ _get_own_coordinates: Own coordinates come from CEN's API plant registry,
+    - ✔ _get_own_coordinates: Own coordinates come from CEN's location data,
       coordinate finding used to locate the rest.
     - ✔ _clean_file: Data reformatting (duplicate timestamp rows).
     - ✔ _prepare_for_zarr: Data reformatting (timestamps, energy values by config).
@@ -117,7 +119,8 @@ class CenProcessor(EnergyProcessor):
     - ✘ _get_own_ids: Default sufficient.
 
     Attributes:
-        df_registry (pd.DataFrame): The dataframe of EGE info from CEN API registry.
+        df_official (pd.DataFrame): CEN's location data (s. `CenLocator`), its columns
+            renamed (s. LOCATION_DATA_RENAMES).
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
         status_def (StatusDefiner): Definer for status energy STAC values.
     """
@@ -152,7 +155,7 @@ class CenProcessor(EnergyProcessor):
         """Initialize the CEN raw data processor.
 
         Args:
-            token (str): The CEN API token for getting the coordinate registry.
+            token (str): The CEN API token for getting CEN's location data.
             input_dir (Path): The directory containing subfolders of CEN raw data.
             resources_dir (Path): The directory containing resources for coordinate finding.
             output_dir (Path): The output directory for processed energy generation data.
@@ -173,11 +176,11 @@ class CenProcessor(EnergyProcessor):
             publish=publish,
             periods=periods,
         )
-        # load EGE coordinate information from CEN registry API endpoint
-        registry = CenCoordinateRegistry(
-            token=token, cache_dir=Path(self.resources_dir, "cen_portal")
+        # load CEN's location data (s. `CenLocator`)
+        cen_loc = CenLocator(
+            token=token, cache_dir=Path(self.resources_dir, "cen_endpoint")
         )
-        self.df_registry = registry.df_registry.rename(columns=REGISTRY_RENAMES)
+        self.df_official = cen_loc.df.rename(columns=LOCATION_DATA_RENAMES)
 
         # STAC fields for CEN (s. cen/mappings.py)
         self.fuel_def = FuelTypeDefiner(FUELS_TO_STAC, FUELS_PER_EGE_TO_STAC)
@@ -187,22 +190,21 @@ class CenProcessor(EnergyProcessor):
     # HOOKS (s. EnergyProcessor)
     # ------------------------------------------------------------------
     def _get_own_coordinates(self, df_ege_sysop: pd.DataFrame) -> pd.DataFrame:
-        """Add the coordinates of CEN's own EGE registry to the distinct EGE rows.
+        """Add the coordinates from CEN's own location data to the distinct EGE rows.
 
         Coordinate finding includes the following steps (plus logging):
-        - look up each EGE ID in the CEN EGE coordinate registry (incl. its status,
-            for `_get_stac_fields`).
-        - sanity name check: compare the registry name with the CEN name ('central').
-            where they differ, the ID link is doubtful, so the EGE is left to the pipeline to
+        - look up each EGE ID in CEN's location data (incl. status for `_get_stac_fields`).
+        - sanity name check: compare the EGE name in the location data with 'central'.
+            Where they differ, the ID link is doubtful, so the EGE is left to the pipeline to
             match by its own name.
-        - sanity region check: ensure the registry point lies in the registry's own region.
-            where it doesn't, the record contradicts itself (e.g. a mislabeled UTM zone),
+        - sanity region check: ensure the official point lies in its own region.
+            Where it doesn't, the record contradicts itself (e.g. a mislabeled UTM zone),
             so it's left out likewise.
 
         The rows are deliberately not deduped to one per EGE: the pipeline's own dedupe
         needs every variant (e.g. code-less EGEs, every fuel subtype an EGE reports). The
-        registry columns are constant per ID, so they survive that dedupe unchanged. EGEs
-        without registry coordinates keep empty ones, for the pipeline to fill.
+        location data's columns are constant per ID, so they survive that dedupe unchanged.
+        EGEs without official coordinates keep empty ones, for the pipeline to fill.
 
         Args:
             df_ege_sysop (pd.DataFrame): The distinct EGE rows of a run (s. `Run.df`).
@@ -210,8 +212,8 @@ class CenProcessor(EnergyProcessor):
         Returns:
             df_ege_locators (pd.DataFrame): The EGE rows, with the 'official.*' columns added.
         """
-        # 1. look up all EGE IDs in the official CEN registry (incl. name for 3., status)
-        df_ege_locators = self._add_registry_columns(
+        # 1. look up all EGE IDs in CEN's location data (incl. name for 3., status)
+        df_ege_locators = self._add_official_loc_columns(
             df_ege_sysop,
             code_col=CODE_COL,
             cols=["name", "lat", "lon", "region", "status"],
@@ -229,7 +231,9 @@ class CenProcessor(EnergyProcessor):
         if not_found := sorted(
             codes[codes.notna() & ~found].astype(int).unique().tolist()
         ):
-            logger.warning(f"{len(not_found)} EGE IDs not in CEN registry: {not_found}")
+            logger.warning(
+                f"{len(not_found)} EGE IDs not in CEN location data: {not_found}"
+            )
         if codeless := int(df_ege_locators.loc[codes.isna(), NAME_COL].nunique()):
             logger.info(f"{codeless} EGEs have no numeric '{CODE_COL}' to look up.")
 
@@ -252,7 +256,7 @@ class CenProcessor(EnergyProcessor):
         for idx in doubtful:
             logger.warning(
                 f"ID {df_ege_locators.at[idx, CODE_COL]}: CEN name "
-                f"'{df_ege_locators.at[idx, NAME_COL]}' differs from registry name "
+                f"'{df_ege_locators.at[idx, NAME_COL]}' differs from official name "
                 f"'{df_ege_locators.at[idx, f'{OFFICIAL_LOCATOR}.name']}' "
                 f"(ratio {ratios[idx]:.0f}) - left to the pipeline to match."
             )
@@ -266,7 +270,7 @@ class CenProcessor(EnergyProcessor):
             ],
         ] = None
 
-        # 4. sanity check: the registry point should lie in the registry's own region
+        # 4. sanity check: the official point should lie in its own region
         off_region = pd.Index([])
         if self.region_reg is not None:
             located = df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"].notna()
@@ -291,7 +295,7 @@ class CenProcessor(EnergyProcessor):
                 .itertuples(index=False)
             ):
                 logger.warning(
-                    f"ID {code}: registry point of '{name}' lies outside its own region "
+                    f"ID {code}: official point of '{name}' lies outside its own region "
                     f"'{region}' - left to the pipeline to match."
                 )
             df_ege_locators.loc[
@@ -511,7 +515,7 @@ class CenProcessor(EnergyProcessor):
             vocabulary (s. FUELS_TO_STAC)
         - "generation_capacity": orig. "potencia_maxima"
         - "storage_power": the same, instead, for batteries
-        - "status": the square bracket term in "central", else the registry's "estado",
+        - "status": the square bracket term in "central", else the location data's "estado",
           mapped to STAC's vocabulary (s. STATUSES_TO_STAC)
         - "entity_type": default (s. STAC_DEFAULTS)
         - "measurement_type": default (s. STAC_DEFAULTS)
@@ -526,7 +530,7 @@ class CenProcessor(EnergyProcessor):
         with several generating configurations has no row holding its own capacity (each
         holds one unit and fuel mode's), so its capacity is unknown; a battery's charging
         configuration doesn't count, as it is the same unit. A square bracket term in CEN's
-        name (e.g. "[NO_MOSTRAR]") is the EGE's true status, else the registry's "estado".
+        name (e.g. "[NO_MOSTRAR]") is the EGE's true status, else the location data's "estado".
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returned them,
@@ -562,7 +566,7 @@ class CenProcessor(EnergyProcessor):
         )
 
         # --- ADD ENERGY FIELD(S): status, entity_name
-        # For status, use the square bracket term in the name, else the registry's column
+        # For status, use the square bracket term in the name, else the location data's column
         # (from `_get_own_coordinates`; a sibling's is its donor's)
         names = df_ege_locators[SYSOP_NAME_COL]
         entity_names = names.map(
@@ -580,5 +584,7 @@ class CenProcessor(EnergyProcessor):
             },
             index=pd.Index(df_ege_locators["id"], name="id"),
         )
-        fields = fields[~fields.index.duplicated()]  # a registry ID listed twice
+        fields = fields[
+            ~fields.index.duplicated()
+        ]  # an ID listed twice in the location data
         return fields.join(fields_sysop)

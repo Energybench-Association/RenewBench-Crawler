@@ -122,8 +122,9 @@ class EnergyProcessor(ABC):
         shared (SharedResources | None): Coordinate finding's resources, None without it.
         region_reg (RegionRegistry | None): Natural Earth region lookup (from `shared`),
             None without coordinate finding.
-        df_registry (pd.DataFrame | None): The operator's own EGE registry, one row per ID
-            in "id" (s. `_add_registry_columns`), set by the child; None without one.
+        df_official (pd.DataFrame | None): The operator's official locator (e.g. its plant
+            registry), one row per ID in "id" (s. `_add_official_loc_columns`), set by the
+            child; None without one.
     """
 
     DATASET: ClassVar[DatasetInfo]
@@ -188,17 +189,16 @@ class EnergyProcessor(ABC):
         self.code_col = self.meta.get("code_col")
         self.run_coordinate_finding_pipeline = self.meta["name_matchable"]
 
-        # Resources for coordinate finding
+        # Resources for coordinate finding - prep for pipeline and use of official sysop data
         self.shared: SharedResources | None = None
-
         if self.run_coordinate_finding_pipeline:
             self.shared = build_shared_resources(
                 sysop=self.DATASET.sysop, resources_dir=self.resources_dir
             )
 
-        self.df_registry: pd.DataFrame | None = None
+        self.df_official: pd.DataFrame | None = None
 
-        # Resources for geometry definitions
+        # Resources for STAC geometry definition
         self.region_reg: RegionRegistry | None = (
             self.shared.region_reg if self.shared else None
         )
@@ -574,13 +574,13 @@ class EnergyProcessor(ABC):
             seen[gid] = key
         return keys.map(lookup)
 
-    def _add_registry_columns(
+    def _add_official_loc_columns(
         self, df_ege_sysop: pd.DataFrame, code_col: str, cols: list[str]
     ) -> pd.DataFrame:
-        """Join a sysop's registry columns to the df_ege's rows by EGE ID as 'official.<col>'.
+        """Join the sysop's official locator columns to the EGE rows by ID as 'official.<col>'.
 
         This method is a helper for _get_own_coordinates and should only be called by child
-        classes that have a self.df_registry!
+        classes that have a self.df_official!
         To ensure correct matching, IDs are first cleaned via _codes_as_text and stripping
         (e.g. 28 = 28.0 = '28' or 'AFG1 ' = 'AFG1').
 
@@ -588,32 +588,34 @@ class EnergyProcessor(ABC):
             df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files,
                 with IDs in the given `code_col`.
             code_col (str): Name of the column holding the ID (e.g. 'Asset Short Name').
-            cols (list[str]): The list of registry columns to join (from child `df_registry`).
+            cols (list[str]): The list of locator columns to join (from child `df_official`).
 
         Returns:
             pd.DataFrame: The rows with "official.id" and the 'official.<col>' columns
-                added, empty where an EGE isn't in the registry (or has no ID).
+                added. Values are empty where an EGE isn't in the locator (or has no ID).
 
         Raises:
-            TypeError: If the operator has no registry (`df_registry`).
+            TypeError: If the operator has no official locator (`df_official`).
         """
-        if self.df_registry is None:
-            raise TypeError(f"{type(self).__name__} has no registry (`df_registry`).")
+        if self.df_official is None:
+            raise TypeError(
+                f"{type(self).__name__} has no official locator (`df_official`)."
+            )
 
-        # rename registry columns to include "official." prefix
-        df_reg = self.df_registry[["id", *cols]].rename(
+        # rename locator columns to include "official." prefix
+        df_loc = self.df_official[["id", *cols]].rename(
             columns=lambda c: f"{OFFICIAL_LOCATOR}.{c}"
         )
 
         # clean ID columns of both Dataframes for matching
-        df_reg_key = self._codes_as_text(df_reg[f"{OFFICIAL_LOCATOR}.id"]).str.strip()
-        df_reg = df_reg.assign(_key=df_reg_key).dropna(subset="_key")
+        df_loc_key = self._codes_as_text(df_loc[f"{OFFICIAL_LOCATOR}.id"]).str.strip()
+        df_loc = df_loc.assign(_key=df_loc_key).dropna(subset="_key")
 
         df_ege_sysop_key = self._codes_as_text(df_ege_sysop[code_col]).str.strip()
         df_ege_sysop = df_ege_sysop.assign(_key=df_ege_sysop_key)
 
-        # "left"-join Dataframes, so that EGEs not in the registry keep empty values
-        return df_ege_sysop.merge(df_reg, on="_key", how="left").drop(columns="_key")
+        # "left"-join Dataframes, so that EGEs not in the locator keep empty values
+        return df_ege_sysop.merge(df_loc, on="_key", how="left").drop(columns="_key")
 
     @staticmethod
     def _codes_as_text(codes: pd.Series) -> pd.Series:

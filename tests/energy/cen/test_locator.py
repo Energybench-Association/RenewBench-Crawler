@@ -1,5 +1,5 @@
-# tests/energy/cen/test_registry.py
-"""Tests for CEN's EGE registry: the API download, its cache and the UTM conversion."""
+# tests/energy/cen/test_locator.py
+"""Tests for CEN's locator: the location data's download, its cache and the UTM conversion."""
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -8,8 +8,8 @@ import pandas as pd
 import pytest
 from requests import exceptions
 
-from rbc.energy.cen import registry
-from rbc.energy.cen.registry import CenCoordinateRegistry, utm_to_latlon
+from rbc.energy.cen import locator
+from rbc.energy.cen.locator import CenLocator, utm_to_latlon
 from rbc.energy.utils.downloading import MAX_RETRIES
 from rbc.utils.errors import DataStructureError
 
@@ -24,7 +24,7 @@ OHIGGINS_LATLON = (-33.5368, -67.0689)
 # Fixtures
 # ----------------------------------
 def _api_row(id_central: int, east: str | None, north: str | None, zone: str) -> dict:
-    """One EGE as the registry API returns it.
+    """One EGE as the `centrales` endpoint returns it.
 
     Args:
         id_central (int): The EGE's ID.
@@ -70,7 +70,7 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch (pytest.MonkeyPatch): Pytest-provided monkeypatch fixture.
     """
-    monkeypatch.setattr(registry.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(locator.time, "sleep", lambda seconds: None)
 
 
 # ----------------------------------
@@ -127,10 +127,10 @@ def test_utm_without_a_valid_point(
 
 
 def test_add_latlon_keeps_unconvertible_rows() -> None:
-    """Happy path: every registry row stays, with coordinates only where convertible."""
+    """Happy path: every location data row stays, with coordinates only where convertible."""
     df = pd.DataFrame([_api_row(1, *ANTOFAGASTA), _api_row(2, None, "7460000", "19K")])
 
-    out = CenCoordinateRegistry._add_latlon(df)
+    out = CenLocator._add_latlon(df)
 
     assert len(out) == 2
     assert (out.loc[0, "lat"], out.loc[0, "lon"]) == pytest.approx(
@@ -143,30 +143,30 @@ def test_add_latlon_keeps_unconvertible_rows() -> None:
 # Tests: download & cache
 # ----------------------------------
 def test_download_is_cached_as_the_api_delivers_it(tmp_path: Path) -> None:
-    """Happy path: the cache holds the API's own fields, the registry adds lat/lon.
+    """Happy path: the cache holds the API's own fields, the locator adds lat/lon.
 
     Keeping the cache to what the API delivers means a fix in the conversion applies on
-    the next load, without downloading the registry again.
+    the next load, without downloading the location data again.
 
     Args:
         tmp_path (Path): Pytest-provided temporary directory (the cache dir).
     """
     with patch.object(
-        registry.requests, "get", return_value=_response([_api_row(1, *ANTOFAGASTA)])
+        locator.requests, "get", return_value=_response([_api_row(1, *ANTOFAGASTA)])
     ):
-        cen_registry = CenCoordinateRegistry(token="token", cache_dir=tmp_path)
+        cen_loc = CenLocator(token="token", cache_dir=tmp_path)
 
     cached = pd.read_csv(next(tmp_path.glob("centrales_*.csv")))
     assert "lat" not in cached.columns
     assert {"coordenada_este", "coordenada_norte", "zona_huso"} <= set(cached.columns)
     assert (
-        cen_registry.df_registry.loc[0, "lat"],
-        cen_registry.df_registry.loc[0, "lon"],
+        cen_loc.df.loc[0, "lat"],
+        cen_loc.df.loc[0, "lon"],
     ) == (pytest.approx(ANTOFAGASTA_LATLON, abs=1e-4))
 
 
 def test_cache_reads_utm_fields_as_text(tmp_path: Path) -> None:
-    """Happy path: a cached registry converts exactly like a freshly downloaded one.
+    """Happy path: cached location data converts exactly like freshly downloaded data.
 
     Read as numbers, a column of only number-like values turns '300.000' (300 km) into
     300.0 (300 m), and the point lands outside Chile.
@@ -175,11 +175,11 @@ def test_cache_reads_utm_fields_as_text(tmp_path: Path) -> None:
         tmp_path (Path): Pytest-provided temporary directory (the cache dir).
     """
     rows = [_api_row(1, *ANTOFAGASTA)]  # one row: the easting column is all number-like
-    with patch.object(registry.requests, "get", return_value=_response(rows)):
-        fresh = CenCoordinateRegistry(token="token", cache_dir=tmp_path).df_registry
+    with patch.object(locator.requests, "get", return_value=_response(rows)):
+        fresh = CenLocator(token="token", cache_dir=tmp_path).df
 
-    with patch.object(registry.requests, "get", side_effect=AssertionError("no API")):
-        cached = CenCoordinateRegistry(token="token", cache_dir=tmp_path).df_registry
+    with patch.object(locator.requests, "get", side_effect=AssertionError("no API")):
+        cached = CenLocator(token="token", cache_dir=tmp_path).df
 
     pd.testing.assert_frame_equal(cached[["lat", "lon"]], fresh[["lat", "lon"]])
     assert cached[["lat", "lon"]].notna().all().all()
@@ -195,10 +195,10 @@ def test_download_collects_every_page(tmp_path: Path) -> None:
         _response([_api_row(1, *ANTOFAGASTA), _api_row(2, *OHIGGINS)], total_pages=2),
         _response([_api_row(2, *OHIGGINS), _api_row(3, *ANTOFAGASTA)], total_pages=2),
     ]
-    with patch.object(registry.requests, "get", side_effect=pages):
-        cen_registry = CenCoordinateRegistry(token="token", cache_dir=tmp_path)
+    with patch.object(locator.requests, "get", side_effect=pages):
+        cen_loc = CenLocator(token="token", cache_dir=tmp_path)
 
-    assert sorted(cen_registry.df_registry["id_central"]) == [1, 2, 3]
+    assert sorted(cen_loc.df["id_central"]) == [1, 2, 3]
 
 
 def test_download_retries_a_failed_request(tmp_path: Path) -> None:
@@ -208,11 +208,11 @@ def test_download_retries_a_failed_request(tmp_path: Path) -> None:
         tmp_path (Path): Pytest-provided temporary directory (the cache dir).
     """
     attempts = [exceptions.ConnectionError(), _response([_api_row(1, *ANTOFAGASTA)])]
-    with patch.object(registry.requests, "get", side_effect=attempts) as mock_get:
-        cen_registry = CenCoordinateRegistry(token="token", cache_dir=tmp_path)
+    with patch.object(locator.requests, "get", side_effect=attempts) as mock_get:
+        cen_loc = CenLocator(token="token", cache_dir=tmp_path)
 
     assert mock_get.call_count == 2
-    assert len(cen_registry.df_registry) == 1
+    assert len(cen_loc.df) == 1
 
 
 def test_download_gives_up_after_all_retries(tmp_path: Path) -> None:
@@ -222,10 +222,10 @@ def test_download_gives_up_after_all_retries(tmp_path: Path) -> None:
         tmp_path (Path): Pytest-provided temporary directory (the cache dir).
     """
     with patch.object(
-        registry.requests, "get", side_effect=exceptions.ConnectionError()
+        locator.requests, "get", side_effect=exceptions.ConnectionError()
     ) as mock_get:
         with pytest.raises(exceptions.ConnectionError):
-            CenCoordinateRegistry(token="token", cache_dir=tmp_path)
+            CenLocator(token="token", cache_dir=tmp_path)
 
     assert mock_get.call_count == MAX_RETRIES + 1
     assert not list(tmp_path.glob("*.csv"))  # nothing cached
@@ -247,6 +247,6 @@ def test_changed_structure_raises(tmp_path: Path, body: dict) -> None:
     """
     response = MagicMock()
     response.json.return_value = body
-    with patch.object(registry.requests, "get", return_value=response):
+    with patch.object(locator.requests, "get", return_value=response):
         with pytest.raises(DataStructureError):
-            CenCoordinateRegistry(token="token", cache_dir=tmp_path)
+            CenLocator(token="token", cache_dir=tmp_path)

@@ -124,12 +124,12 @@ STATUSES_TO_STAC = {
     # square bracket term in CEN's 'central' (name) = the true status, before 'estado'
     "NO_MOSTRAR": "decommissioned",
     "EN_REVISION": "under_construction",
-    # the CEN registry's 'estado' (status)
+    # the 'estado' (status) of CEN's location data
     "Operativa": "active",
     "Operativa – Autodespacho DS88": "active",  # self-dispatched small plant (DS 88)
     "En Pruebas": "active",  # generating, in commissioning tests
     "En Construcción": "under_construction",
-    "Fuera de Servicio": "inactive",  # out of service (the registry has no "retired")
+    "Fuera de Servicio": "inactive",  # out of service (the location data has no "retired")
 }
 
 # ===========================================================================

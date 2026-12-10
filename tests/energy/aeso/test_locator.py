@@ -1,5 +1,5 @@
-# tests/energy/aeso/test_registry.py
-"""Tests for AESO's generation unit registry: the layer's download, cache and assets."""
+# tests/energy/aeso/test_locator.py
+"""Tests for AESO's locator: the location data's download, cache and assets."""
 
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -9,8 +9,8 @@ import pytest
 from requests import exceptions
 from shapely.geometry import MultiPoint
 
-from rbc.energy.aeso import registry
-from rbc.energy.aeso.registry import AesoCoordinateRegistry
+from rbc.energy.aeso import locator
+from rbc.energy.aeso.locator import AesoLocator
 from rbc.energy.utils.downloading import MAX_RETRIES
 from rbc.utils.errors import DataStructureError
 
@@ -58,13 +58,13 @@ def _response(features: list[dict], more: bool = False) -> MagicMock:
 
 
 def _units(*units: tuple[str, float | None, float | None]) -> pd.DataFrame:
-    """Registry units as cached.
+    """Map layer units as cached.
 
     Args:
         *units (tuple[str, float | None, float | None]): Each unit's asset ID, lat, lon.
 
     Returns:
-        pd.DataFrame: The units, with the registry's columns.
+        pd.DataFrame: The units, with the location data's columns.
     """
     return pd.DataFrame(
         [
@@ -89,7 +89,7 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch (pytest.MonkeyPatch): Pytest-provided monkeypatch fixture.
     """
-    monkeypatch.setattr(registry.time, "sleep", lambda _: None)
+    monkeypatch.setattr(locator.time, "sleep", lambda _: None)
 
 
 # ----------------------------------
@@ -97,7 +97,7 @@ def no_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
 # ----------------------------------
 def test_units_on_one_site_give_their_assets_mean_point() -> None:
     """Happy path: an asset's units close together give one point, their mean."""
-    out = AesoCoordinateRegistry._combine_by_asset(
+    out = AesoLocator._combine_by_asset(
         _units(("A", 50.0, -112.0), ("A", 50.002, -112.0), ("B", 51, -113))
     )
     a = out.set_index("id").loc["A"]
@@ -108,9 +108,9 @@ def test_units_on_one_site_give_their_assets_mean_point() -> None:
 def test_units_on_several_sites_also_give_their_sites() -> None:
     """Happy path: units further apart than MAX_SITE_KM are several sites (MultiPoint).
 
-    Their mean point stays, as the sign for coordinate finding that the registry has them.
+    Their mean point stays, as the sign for coordinate finding that the location data has them.
     """
-    out = AesoCoordinateRegistry._combine_by_asset(
+    out = AesoLocator._combine_by_asset(
         _units(("BOW1", 51.0, -114.0), ("BOW1", 51.2, -115.0))
     )
     bow = out.set_index("id").loc["BOW1"]
@@ -120,7 +120,7 @@ def test_units_on_several_sites_also_give_their_sites() -> None:
 
 def test_points_outside_aesos_grid_are_dropped() -> None:
     """Failure path: a broken point (e.g. swapped lat/lon) gives the asset no point."""
-    out = AesoCoordinateRegistry._combine_by_asset(_units(("A", -112.0, 50.0)))
+    out = AesoLocator._combine_by_asset(_units(("A", -112.0, 50.0)))
     assert pd.isna(out.loc[0, "lat"])
 
 
@@ -128,7 +128,7 @@ def test_asset_with_several_operators_gets_none() -> None:
     """Failure path: units of one asset naming different pool participants: unknown."""
     units = _units(("A", 50.0, -112.0), ("A", 50.0, -112.0))
     units.loc[1, "pool_participant"] = "Other"
-    assert pd.isna(AesoCoordinateRegistry._combine_by_asset(units).loc[0, "operator"])
+    assert pd.isna(AesoLocator._combine_by_asset(units).loc[0, "operator"])
 
 
 # ----------------------------------
@@ -144,16 +144,16 @@ def test_download_collects_every_page_and_is_cached(tmp_path: Path) -> None:
         _response([_feature("A", 50.0, -112.0)], more=True),
         _response([_feature("B", 51.0, -113.0)]),
     ]
-    with patch.object(registry.requests, "get", side_effect=pages) as get:
-        aeso_registry = AesoCoordinateRegistry(cache_dir=tmp_path)
+    with patch.object(locator.requests, "get", side_effect=pages) as get:
+        aeso_loc = AesoLocator(cache_dir=tmp_path)
 
     assert get.call_args_list[1].kwargs["params"]["resultOffset"] == 1
-    assert aeso_registry.df_registry["id"].tolist() == ["A", "B"]
+    assert aeso_loc.df["id"].tolist() == ["A", "B"]
     cached = pd.read_csv(next(tmp_path.glob("generation_units_*.csv")))
     assert len(cached) == 2 and "geometry" not in cached.columns
 
-    with patch.object(registry.requests, "get") as get:
-        AesoCoordinateRegistry(cache_dir=tmp_path)  # from cache
+    with patch.object(locator.requests, "get") as get:
+        AesoLocator(cache_dir=tmp_path)  # from cache
     get.assert_not_called()
 
 
@@ -165,11 +165,11 @@ def test_download_gives_up_after_all_retries(tmp_path: Path) -> None:
     """
     with (
         patch.object(
-            registry.requests, "get", side_effect=exceptions.ConnectionError
+            locator.requests, "get", side_effect=exceptions.ConnectionError
         ) as get,
         pytest.raises(exceptions.ConnectionError),
     ):
-        AesoCoordinateRegistry(cache_dir=tmp_path)
+        AesoLocator(cache_dir=tmp_path)
     assert get.call_count == MAX_RETRIES + 1
 
 
@@ -188,7 +188,7 @@ def test_changed_structure_raises(tmp_path: Path, body: dict) -> None:
     response = MagicMock()
     response.json.return_value = body
     with (
-        patch.object(registry.requests, "get", return_value=response),
-        pytest.raises(DataStructureError, match="AESO registry"),
+        patch.object(locator.requests, "get", return_value=response),
+        pytest.raises(DataStructureError, match="AESO location data"),
     ):
-        AesoCoordinateRegistry(cache_dir=tmp_path)
+        AesoLocator(cache_dir=tmp_path)

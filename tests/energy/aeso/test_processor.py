@@ -13,7 +13,7 @@ from rbc.energy.aeso.processor import AesoProcessor
 from rbc.energy.utils import processing
 from rbc.utils.errors import DataStructureError
 
-REGISTRY = pd.DataFrame(
+LOCATION_DATA = pd.DataFrame(
     {
         "id": ["AFG1", "BOW1", "SD6"],
         "name": ["APF Athabasca", "Bow River Hydro", "Sundance #6"],
@@ -27,7 +27,7 @@ REGISTRY = pd.DataFrame(
 
 @pytest.fixture
 def proc(tmp_path: Path) -> AesoProcessor:
-    """An AESO processor with a fixed registry, without coordinate finding's resources.
+    """An AESO processor with fixed location data, without coordinate finding's resources.
 
     Args:
         tmp_path (Path): Pytest-provided temporary directory.
@@ -39,8 +39,8 @@ def proc(tmp_path: Path) -> AesoProcessor:
         patch.object(processing, "build_shared_resources", return_value=MagicMock()),
         patch.object(
             processor,
-            "AesoCoordinateRegistry",
-            return_value=MagicMock(df_registry=REGISTRY),
+            "AesoLocator",
+            return_value=MagicMock(df=LOCATION_DATA),
         ),
     ):
         return AesoProcessor(
@@ -119,7 +119,7 @@ def test_times_that_cant_be_placed_raise(
 # ----------------------------------
 # Tests: coordinates
 # ----------------------------------
-def test_own_coordinates_from_the_registry(proc: AesoProcessor) -> None:
+def test_own_coordinates_from_the_location_data(proc: AesoProcessor) -> None:
     """Happy path: names lose their code, listed assets get their point (and sites).
 
     Args:
@@ -153,7 +153,7 @@ def test_own_coordinates_from_the_registry(proc: AesoProcessor) -> None:
     assert out.loc["AFG1", "official.match_method"] == "official_id_exact"
     assert (out["official.region"] == "Alberta").all()
     # kept for `_get_stac_fields`
-    assert out.loc["BOW1", "official.geometry"] == REGISTRY.at[1, "geometry"]
+    assert out.loc["BOW1", "official.geometry"] == LOCATION_DATA.at[1, "geometry"]
     assert out.loc["AFG1", "official.operator"] == "Alberta Pacific"
 
 
@@ -161,7 +161,7 @@ def test_own_coordinates_from_the_registry(proc: AesoProcessor) -> None:
 # Tests: STAC fields
 # ----------------------------------
 def test_stac_fields(proc: AesoProcessor) -> None:
-    """Happy path: latest name and fuels, capacity by type, registry operator and sites.
+    """Happy path: latest name and fuels, capacity by type, official operator and sites.
 
     Args:
         proc (AesoProcessor): The processor.
@@ -187,7 +187,7 @@ def test_stac_fields(proc: AesoProcessor) -> None:
     )
     ids = list(dict.fromkeys(r[0] for r in raw))
     codes = ["AFG1", "BOW1", "SD5", "SD6", "BAT", "SRL1"]
-    registry = REGISTRY.set_index("id").reindex(codes)
+    official = LOCATION_DATA.set_index("id").reindex(codes)
     df_ege_locators = pd.DataFrame(
         {
             "id": ids,
@@ -196,8 +196,8 @@ def test_stac_fields(proc: AesoProcessor) -> None:
             "lat": [54.92, 51.15, 53.511, 53.512, 50.0, 54.7],
             "lon": [-112.86, -114.6, -114.561, -114.562, -113.0, -115.4],
             "match_method": ["official_id_exact", "official_id_exact", *["x"] * 4],
-            "official.operator": registry["operator"].to_numpy(),
-            "official.geometry": registry["geometry"].to_numpy(),
+            "official.operator": official["operator"].to_numpy(),
+            "official.geometry": official["geometry"].to_numpy(),
             "sibling_of": [None, None, None, None, "Sundance #6", None],
         }
     )
@@ -209,7 +209,7 @@ def test_stac_fields(proc: AesoProcessor) -> None:
 
     assert out.loc["aeso-afg1", "entity_name"] == "APF Athabasca"
     assert out.loc["aeso-afg1", "operator"] == "Alberta Pacific"
-    assert pd.isna(out.loc["aeso-sd5", "operator"])  # not in today's registry
+    assert pd.isna(out.loc["aeso-sd5", "operator"])  # not in today's location data
     assert pd.isna(out.loc["aeso-bat", "operator"])  # a sibling's is its donor's
     assert out.loc["aeso-afg1", "fuel_type"] == "biomass"
     assert out.loc["aeso-sd6", "hybrid_fuel_types"] == ["coal", "gas"]  # latest
@@ -224,5 +224,7 @@ def test_stac_fields(proc: AesoProcessor) -> None:
         "aeso-bat": "-",
         "aeso-srl1": "-",
     }
-    assert out.loc["aeso-bow1", "geometry"] == REGISTRY.at[1, "geometry"]  # its sites
+    assert (
+        out.loc["aeso-bow1", "geometry"] == LOCATION_DATA.at[1, "geometry"]
+    )  # its sites
     assert out.loc["aeso-sd5", "facility_name"] == "Sundance"

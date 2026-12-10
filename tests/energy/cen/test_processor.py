@@ -1,5 +1,5 @@
 # tests/energy/cen/test_processor.py
-"""Tests for the CEN processor: CEN's own registry coordinates and the processing run."""
+"""Tests for the CEN processor: CEN's own official coordinates and the processing run."""
 
 import json
 from collections.abc import Callable
@@ -22,8 +22,8 @@ from rbc.energy.cen import processor
 from rbc.energy.cen.processor import (
     CODE_COL,
     CONFIG_COL,
+    LOCATION_DATA_RENAMES,
     NAME_COL,
-    REGISTRY_RENAMES,
     CenProcessor,
 )
 from rbc.energy.utils import processing
@@ -49,8 +49,8 @@ COUNTRY = Polygon([(-75, -55), (-66, -55), (-66, -17)])
 # Fixtures
 # ----------------------------------
 @pytest.fixture
-def registry_rows() -> pd.DataFrame:
-    """CEN's registry as `CenCoordinateRegistry` hands it over (API names, lat/lon added).
+def location_data() -> pd.DataFrame:
+    """CEN's location data as `CenLocator` hands it over (API names, lat/lon added).
 
     Returns:
         pd.DataFrame: Four EGEs, the last one without coordinates.
@@ -71,13 +71,13 @@ def registry_rows() -> pd.DataFrame:
 
 @pytest.fixture
 def make_processor(
-    tmp_path: Path, registry_rows: pd.DataFrame
+    tmp_path: Path, location_data: pd.DataFrame
 ) -> Callable[..., CenProcessor]:
-    """Factory for processors whose registry and shared resources are stand-ins.
+    """Factory for processors whose location data and shared resources are stand-ins.
 
     Args:
         tmp_path (Path): Pytest-provided temporary directory.
-        registry_rows (pd.DataFrame): CEN's registry, as handed over.
+        location_data (pd.DataFrame): CEN's location data, as handed over.
 
     Returns:
         Callable[..., CenProcessor]: Builds a processor, optionally with a region registry.
@@ -99,8 +99,8 @@ def make_processor(
         with (
             patch.object(
                 processor,
-                "CenCoordinateRegistry",
-                return_value=SimpleNamespace(df_registry=registry_rows),
+                "CenLocator",
+                return_value=SimpleNamespace(df=location_data),
             ),
             patch.object(processing, "build_shared_resources", return_value=shared),
         ):
@@ -120,7 +120,7 @@ def make_processor(
 
 @pytest.fixture
 def cen(make_processor: Callable[..., CenProcessor]) -> CenProcessor:
-    """A processor whose registry and shared resources are stand-ins.
+    """A processor whose location data and shared resources are stand-ins.
 
     Args:
         make_processor (Callable[..., CenProcessor]): The processor factory.
@@ -132,7 +132,7 @@ def cen(make_processor: Callable[..., CenProcessor]) -> CenProcessor:
 
 
 def _region_reg(levels: dict[str, str]) -> RegionRegistry:
-    """A region registry classifying each registry point by its region's name only.
+    """A region registry classifying each official point by its region's name only.
 
     Args:
         levels (dict[str, str]): Map of region → classification ("within_borders" else).
@@ -297,25 +297,25 @@ def processed(make_processor: Callable, tmp_path: Path) -> tuple[Path, MagicMock
 
 
 # ----------------------------------
-# Tests: the registry
+# Tests: the location data
 # ----------------------------------
-def test_registry_columns_renamed(make_processor: Callable) -> None:
-    """Happy path: the registry keeps the API's names in its cache, the processor its own.
+def test_location_data_columns_renamed(make_processor: Callable) -> None:
+    """Happy path: the location data keeps the API's names in its cache, the processor its own.
 
     Args:
         make_processor (Callable): Factory for processors.
     """
     proc = make_processor()
-    assert set(REGISTRY_RENAMES.values()) <= set(proc.df_registry.columns)
+    assert set(LOCATION_DATA_RENAMES.values()) <= set(proc.df_official.columns)
 
 
 # ----------------------------------
 # Tests: official coordinates
 # ----------------------------------
 def test_get_own_coordinates_become_official(make_processor: Callable) -> None:
-    """Happy path: an EGE found by ID gets the registry's point as official coordinates.
+    """Happy path: an EGE found by ID gets the location data's point as official coordinates.
 
-    EGEs without registry coordinates (or without an ID) are kept with empty ones, for
+    EGEs without official coordinates (or without an ID) are kept with empty ones, for
     the pipeline to match.
 
     Args:
@@ -336,7 +336,7 @@ def test_get_own_coordinates_become_official(make_processor: Callable) -> None:
 @pytest.mark.parametrize(
     "cen_name, code",
     [
-        ("TER ALPHA [NO_MOSTRAR]", 1.0),  # a marker the registry doesn't carry
+        ("TER ALPHA [NO_MOSTRAR]", 1.0),  # a marker the location data doesn't carry
         ("PMGD PVF DOÑA RUBENA", 2.0),  # a typo: ratio 95
     ],
 )
@@ -370,7 +370,7 @@ def test_get_own_coordinates_one_alike_name_is_enough(make_processor: Callable) 
 def test_get_own_coordinates_match_removed_if_unlike_names(
     make_processor: Callable,
 ) -> None:
-    """Happy path: an ID whose names differ loses its registry point, on all its rows.
+    """Happy path: an ID whose names differ loses its official point, on all its rows.
 
     The ID link is doubtful then: trusting its point could place the EGE where another
     plant is. Its unnamed rows lose it too, or the dedupe could pick one of them.
@@ -391,7 +391,7 @@ def test_get_own_coordinates_match_removed_if_unlike_names(
 def test_get_own_coordinates_match_removed_if_outside_region(
     make_processor: Callable, level: str, kept: bool
 ) -> None:
-    """Happy path: a registry point clearly outside the registry's own region is dropped.
+    """Happy path: an official point clearly outside its own region is dropped.
 
     The record contradicts itself then (e.g. a mislabeled UTM zone put PFV TUTUVEN
     544 km away). A point just over the border (within the buffer) is kept.
@@ -412,7 +412,7 @@ def test_get_own_coordinates_match_removed_if_outside_region(
 
 
 def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -> None:
-    """Happy path: without a region registry, registry points aren't region-checked.
+    """Happy path: without a region registry, official points aren't region-checked.
 
     Args:
         make_processor (Callable): Factory for processors.
@@ -427,7 +427,7 @@ def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -
 # Tests: STAC fields
 # ----------------------------------
 def test_stac_fields_take_no_status_from_a_sibling(cen: CenProcessor) -> None:
-    """Edge case: a sibling's registry columns are its donor's, so its status isn't used.
+    """Edge case: a sibling's official columns are its donor's, so its status isn't used.
 
     Args:
         cen (CenProcessor): The processor.
@@ -551,7 +551,7 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
 
     - capacity: unknown for a plant with several generating configurations, a battery's
       one generating configuration's as storage power, and the latest a plant reported
-    - status: a marker in the name overrides the registry's, and is dropped from the
+    - status: a marker in the name overrides the location data's, and is dropped from the
       name; both mapped to STAC's vocabulary
     - fuel: mapped to STAC's vocabulary, several fuels making a hybrid
     - operator: CEN gives batteries none
@@ -568,7 +568,7 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
     assert "energy:generation_capacity" not in beta
     assert gamma["energy:generation_capacity"] == 32.0
 
-    assert alpha["energy:status"] == "active"  # the registry's "Operativa"
+    assert alpha["energy:status"] == "active"  # the location data's "Operativa"
     assert gamma["energy:status"] == "decommissioned"  # "[NO_MOSTRAR]" overrides it
     assert gamma["energy:entity_name"] == "PE GAMMA"
 
@@ -593,7 +593,7 @@ def test_item_locations(processed: tuple[Path, MagicMock]) -> None:
 
     assert alpha["geometry"] == {"type": "Point", "coordinates": [-70.7, -33.4]}
     assert alpha["bbox"] == [-70.7, -33.4, -70.7, -33.4]
-    # in the registry without coordinates, but with its region; else the country
+    # in the location data without coordinates, but with its region; else the country
     assert gamma["bbox"] == list(REGION.bounds)
     assert beta["bbox"] == list(COUNTRY.bounds)
 
@@ -1160,19 +1160,19 @@ def test_unmapped_vocabulary_raises(cen: CenProcessor) -> None:
         ("NO_MOSTRAR", "decommissioned"),  # square bracket terms in CEN's name
         ("No_Mostrar", "decommissioned"),  # spellings compared normalized
         ("EN_REVISION", "under_construction"),
-        ("En Pruebas", "active"),  # the registry's estados
+        ("En Pruebas", "active"),  # the location data's estados
         ("Fuera de Servicio", "inactive"),
         (None, None),
     ],
 )
 def test_stac_status(cen: CenProcessor, raw: str | None, status: str | None) -> None:
-    """Happy path: a name's square bracket term or the registry's estado maps to STAC's.
+    """Happy path: a name's square bracket term or the location data's estado maps to STAC's.
 
     Which of the two decides: s. `test_item_values`.
 
     Args:
         cen (CenProcessor): The processor.
-        raw (str | None): A square bracket term or registry status.
+        raw (str | None): A square bracket term or the location data's status.
         status (str | None): The expected STAC status.
     """
     out = cen.status_def.map(pd.Series([raw]))

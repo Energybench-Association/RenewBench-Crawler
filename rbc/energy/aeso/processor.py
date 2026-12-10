@@ -7,8 +7,8 @@ from loguru import logger
 
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR, OPERATOR_METADATA, SYSOP_CODE_COL
+from rbc.energy.aeso.locator import AesoLocator
 from rbc.energy.aeso.mappings import FUELS_PER_EGE_TO_STAC, FUELS_TO_STAC
-from rbc.energy.aeso.registry import AesoCoordinateRegistry
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
@@ -79,8 +79,10 @@ AESO_DATASET = DatasetInfo(
         "Processing into STAC metadata:\n"
         "- Mappings: fuel types and IDs are mapped to the STAC energy extension's "
         "fields, the operator is the asset's pool participant.\n"
-        "- Locations: from AESO's map of existing generation units, else from matching "
-        "asset names to open plant databases (GEM, osm-powerplants, OpenStreetMap)."
+        "- Locations: from AESO's map of existing generation units "
+        "(https://experience.arcgis.com/experience/e424ce9b6f2a4b0c99a7e152a0554090), "
+        "else from matching asset names to open plant databases (GEM, osm-powerplants, "
+        "OpenStreetMap)."
     ),
     values="{Tres_verbose} generation (MW)",
     countries={"CA": "Canada"},
@@ -93,7 +95,7 @@ class AesoProcessor(EnergyProcessor):
     """AESO data processor (s. `EnergyProcessor`).
 
     This processor implements the following abstract methods / hooks:
-    - ✔ _get_own_coordinates: Own coordinates come from AESO's generation unit map registry,
+    - ✔ _get_own_coordinates: Own coordinates come from AESO's location data,
       coordinate finding used to locate the rest (retired assets).
     - ✘ _clean_file: Default sufficient.
     - ✔ _prepare_for_zarr: Data reformatting (timestamps).
@@ -101,8 +103,8 @@ class AesoProcessor(EnergyProcessor):
     - ✘ _get_own_ids: Default sufficient.
 
     Attributes:
-        df_registry (pd.DataFrame): AESO's assets, one row each (s.
-            `AesoCoordinateRegistry._combine_by_asset`).
+        df_official (pd.DataFrame): AESO's location data (s. `AesoLocator`), one row per
+            asset (s. `AesoLocator._combine_by_asset`).
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
         entity_def (EntityTypeDefiner): Definer for entity-related energy STAC values.
     """
@@ -149,10 +151,8 @@ class AesoProcessor(EnergyProcessor):
             publish=publish,
             periods=periods,
         )
-        registry = AesoCoordinateRegistry(
-            cache_dir=Path(self.resources_dir, "aeso_registry")
-        )
-        self.df_registry = registry.df_registry
+        aeso_loc = AesoLocator(cache_dir=Path(self.resources_dir, "aeso_map"))
+        self.df_official = aeso_loc.df
 
         # STAC fields for AESO (s. aeso/mappings.py)
         self.fuel_def = FuelTypeDefiner(FUELS_TO_STAC, FUELS_PER_EGE_TO_STAC)
@@ -162,26 +162,26 @@ class AesoProcessor(EnergyProcessor):
     # HOOKS (s. EnergyProcessor)
     # ------------------------------------------------------------------
     def _get_own_coordinates(self, df_ege_sysop: pd.DataFrame) -> pd.DataFrame:
-        """Add the coordinates of AESO's own EGE registry to the distinct EGE rows.
+        """Add the coordinates from AESO's own location data to the distinct EGE rows.
 
         Coordinate finding includes the following steps (plus logging):
         - strip AESO's code prefix from the names ('AFG1 APF Athabasca' → 'APF Athabasca').
-        - look up each EGE ID in the AESO EGE registry (incl. operator and sites, for
+        - look up each EGE ID in AESO's location data (incl. operator and sites, for
             `_get_stac_fields`). An asset spread over several sites gets its units' mean
             point, which only tells the pipeline it is located, and a MultiPoint of its
-            sites for STAC (s. `AesoCoordinateRegistry._combine_by_asset`). Assets the
-            registry doesn't list (retired ones) are left to the pipeline.
-        - define region column: every EGE = in Alberta except for one registry EGE outside it
+            sites for STAC (s. `AesoLocator._combine_by_asset`). Assets the location
+            data lacks (retired ones) are left to the pipeline.
+        - define region column: every EGE = in Alberta except for one official point outside it
             - Fort Nelson (in BC but AESO's grid). Point is kept, region value left empty
 
         - NO sanity name check (unlike CEN): Names differ by nature (sysop often include
-            equipment, registry the EGE - e.g. '52MW Turbo Generator' vs 'Daishowa')
+            equipment, the location data doesn't - e.g. '52MW Turbo Generator' vs 'Daishowa')
         - NO sanity region check (unlike CEN): region only just defined here.
 
         The rows are deliberately not deduped to one per EGE: the pipeline's own dedupe
-        needs every variant (e.g. every fuel subtype an EGE reports). The registry columns
-        are constant per ID, so they survive that dedupe unchanged. EGEs without registry
-        coordinates keep empty ones, for the pipeline to fill.
+        needs every variant (e.g. every fuel subtype an EGE reports). The location data's
+        columns are constant per ID, so they survive that dedupe unchanged. EGEs without
+        official coordinates keep empty ones, for the pipeline to fill.
 
         Args:
             df_ege_sysop (pd.DataFrame): The distinct EGE rows of a run (s. `Run.df`).
@@ -199,8 +199,8 @@ class AesoProcessor(EnergyProcessor):
             }
         )
 
-        # 1. look up all EGE IDs in the official AESO registry (incl. operator, sites)
-        df_ege_locators = self._add_registry_columns(
+        # 1. look up all EGE IDs in AESO's location data (incl. operator, sites)
+        df_ege_locators = self._add_official_loc_columns(
             df_ege_locators,
             code_col=CODE_COL,
             cols=["lat", "lon", "geometry", "operator"],
@@ -210,17 +210,19 @@ class AesoProcessor(EnergyProcessor):
             {True: f"{OFFICIAL_LOCATOR}_id_exact"}
         )
 
-        # 2. overview of which EGEs were found (the registry lists today's assets only)
+        # 2. overview of which EGEs were found (the location data has today's assets only)
         codes = df_ege_locators[CODE_COL]
         found = df_ege_locators[f"{OFFICIAL_LOCATOR}.id"].notna()
         # by ID, as one may have several names (NPC1: 'Denis St. Pierre', 'Northstone ...')
         if not_found := sorted(codes[~found].unique()):
-            logger.info(f"{len(not_found)} EGE IDs not in AESO registry: {not_found}")
+            logger.info(
+                f"{len(not_found)} EGE IDs not in AESO location data: {not_found}"
+            )
         several = df_ege_locators[f"{OFFICIAL_LOCATOR}.geometry"].notna()
         if on_sites := sorted(df_ege_locators.loc[several, NAME_COL].unique()):
             logger.info(f"{len(on_sites)} EGEs lie on several sites: {on_sites}")
 
-        # 3. add the region: Alberta for all except for one single registry point outside it
+        # 3. add the region: Alberta for all except for one single official point outside it
         df_ege_locators[f"{OFFICIAL_LOCATOR}.region"] = REGION
         off_region = pd.Index([])
         if self.region_reg is not None:
@@ -242,7 +244,7 @@ class AesoProcessor(EnergyProcessor):
                 .itertuples(index=False)
             ):
                 logger.info(
-                    f"ID {code}: registry point of '{name}' lies outside {REGION} - "
+                    f"ID {code}: official point of '{name}' lies outside {REGION} - "
                     f"point kept, region left empty."
                 )
             df_ege_locators.loc[off_region, f"{OFFICIAL_LOCATOR}.region"] = None
@@ -303,7 +305,7 @@ class AesoProcessor(EnergyProcessor):
         """Give each EGE's AESO-specific STAC fields (the rest: s. `EnergyProcessor`).
 
         - "entity_name": orig. "Asset Name" without its code ("Asset Short Name") prefix
-        - "operator": pool participant from the AESO registry
+        - "operator": pool participant from the location data (s. `AesoLocator`)
         - "fuel_type"(s): orig. "Fuel Type" and "Sub Fuel Type" mapped to STAC's vocabulary
             (s. FUELS_TO_STAC)
         - "generation_capacity": "Maximum Capability"
@@ -317,7 +319,7 @@ class AesoProcessor(EnergyProcessor):
         - "facility_name": based on orig. "Asset Name"
         - "measurement_type": default (s. STAC_DEFAULTS)
         Name, fuels and capacity are the latest the generation data reports, operator
-        and sites today's registry. AESO provides no status.
+        and sites are today's in the location data. AESO provides no status.
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returned them,
@@ -347,12 +349,12 @@ class AesoProcessor(EnergyProcessor):
         fields["generation_capacity"] = capacity.where(~is_storage)
         fields["storage_power"] = capacity.where(is_storage)
 
-        # --- ADD ENERGY FIELD(S): operator, entity_type="portfolio", geometry (registry)
-        # from the registry columns of `_get_own_coordinates` (a sibling's are its donor's)
-        registry = df_ege_locators.set_index("id")
-        registry = registry.where(registry["sibling_of"].isna())
-        fields["operator"] = registry[f"{OFFICIAL_LOCATOR}.operator"]
-        fields["geometry"] = registry[f"{OFFICIAL_LOCATOR}.geometry"]  # several sites
+        # --- ADD ENERGY FIELD(S): operator, entity_type="portfolio", geometry (official)
+        # from the 'official.*' columns of `_get_own_coordinates` (a sibling's = its donor's)
+        locations = df_ege_locators.set_index("id")
+        locations = locations.where(locations["sibling_of"].isna())
+        fields["operator"] = locations[f"{OFFICIAL_LOCATOR}.operator"]
+        fields["geometry"] = locations[f"{OFFICIAL_LOCATOR}.geometry"]  # several sites
         several = fields["geometry"].notna()
         fields["entity_type"] = pd.Series("portfolio", index=fields.index).where(
             several

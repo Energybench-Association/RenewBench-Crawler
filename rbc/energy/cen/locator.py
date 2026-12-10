@@ -1,4 +1,8 @@
-"""CEN API REGISTRY COORDINATE PROCESSOR."""
+"""CEN LOCATOR.
+
+The official locator of CEN's EGEs, built from the location data of CEN's `centrales`
+API endpoint.
+"""
 
 import re
 import time
@@ -15,38 +19,38 @@ from rbc.energy.utils.downloading import MAX_RETRIES
 from rbc.utils.errors import DataStructureError
 from rbc.utils.io import load_df_from_file
 
-# API registry of CEN's EGEs (returns all EGEs incl. retired regardless of requested date)
-URL_REGISTRY = f"{URL_ROOT}centrales/v4/findByDate"
+# CEN's `centrales` API endpoint (returns all EGEs incl. retired regardless of requested date)
+LOCATION_DATA_URL = f"{URL_ROOT}centrales/v4/findByDate"
 
 # Chilean territory bounding box (incl. islands) to drop any broken coordinates
 CHILE_LAT = (-56.5, -17.0)
 CHILE_LON = (-110.0, -66.0)
 
 
-class CenCoordinateRegistry:
-    """CEN EGE registry coordinate processor.
+class CenLocator:
+    """Official locator of CEN's EGEs, built from the `centrales` endpoint's location data.
 
-    Downloads and converts the CEN data from the `centrales` endpoint to build the CEN
-    coordinate registry (unique EGE infos and their coordinates). The registry also
-    contains retired EGEs, so it covers older generation data as well.
+    Downloads the location data (unique EGE infos and their UTM coordinates) and converts
+    the coordinates to lat/lon. The data also contains retired EGEs, so it covers older
+    generation data as well.
 
     Attributes:
         token (str): The CEN API token.
         cache_dir (Path): Path to the cache directory.
         year (int): The current year.
-        df_registry (pd.DataFrame): Plant registry with lat/lon, one row per EGE ID.
+        df (pd.DataFrame): CEN's location data with lat/lon, one row per EGE ID.
     """
 
     def __init__(self, token: str, cache_dir: Path):
-        """Initialize the CEN EGE registry for coordinate finding during processing.
+        """Initialize the locator from CEN's location data.
 
-        Loads the registry from cache ('centrales_<year>.csv' in cache_dir) if present,
+        Loads the location data from cache ('centrales_<year>.csv' in cache_dir) if present,
         otherwise downloads it fresh. The cache holds the API's fields as delivered, so
         lat/lon are converted from its UTM fields on every load.
 
         Args:
             token (str): The CEN API token.
-            cache_dir (Path): Path to the cache directory for the CEN API-parsed coord data.
+            cache_dir (Path): Path to the cache directory for the location data.
         """
         self.token = token
         self.cache_dir = Path(cache_dir)
@@ -54,26 +58,26 @@ class CenCoordinateRegistry:
         self.year = date.today().year
         cache_path = Path(self.cache_dir, f"centrales_{self.year}.csv")
         if cache_path.is_file():
-            logger.info(f"Loading CEN EGE registry from cache: {cache_path}")
+            logger.info(f"Loading CEN location data from cache: {cache_path}")
             # UTM fields as text: their separators decide the value ('300.000' is 300 km)
             utm_as_text = {
                 c: str for c in ("coordenada_este", "coordenada_norte", "zona_huso")
             }
             df = load_df_from_file(cache_path, dtype=utm_as_text)
         else:
-            df = self.fetch_registry()
+            df = self.fetch_location_data()
             cache_path.parent.mkdir(parents=True, exist_ok=True)
             df.to_csv(cache_path, index=False)
-            logger.info(f"Cached CEN EGE registry to: {cache_path}")
+            logger.info(f"Cached CEN location data to: {cache_path}")
 
-        self.df_registry = self._add_latlon(df)
+        self.df = self._add_latlon(df)
 
-    def fetch_registry(self) -> pd.DataFrame:
-        """Download the CEN EGE registry, keeping the API's fields as delivered.
+    def fetch_location_data(self) -> pd.DataFrame:
+        """Download CEN's location data, keeping the API's fields as delivered.
 
         Returns:
-            pd.DataFrame: One row per EGE with the API's own field names: ['id_central',
-                'central', 'tipo_tecnologia', 'estado', 'comuna', 'region',
+            pd.DataFrame: One row per EGE with the API's own field names as columns:
+                ['id_central', 'central', 'tipo_tecnologia', 'estado', 'comuna', 'region',
                 'coordenada_este', 'coordenada_norte', 'zona_huso'].
 
         Raises:
@@ -93,13 +97,15 @@ class CenCoordinateRegistry:
         attempt = 0
         while True:
             try:
-                response = requests.get(URL_REGISTRY, params=params, timeout=120)
+                response = requests.get(LOCATION_DATA_URL, params=params, timeout=120)
                 response.raise_for_status()
             except requests.RequestException as e:
                 if attempt >= MAX_RETRIES:
                     raise
                 attempt += 1
-                logger.warning(f"Registry request failed ({type(e).__name__}), retry")
+                logger.warning(
+                    f"CEN location data request failed ({type(e).__name__}), retry"
+                )
                 time.sleep(5)
                 continue
 
@@ -110,7 +116,7 @@ class CenCoordinateRegistry:
                     break
             except (ValueError, KeyError) as e:
                 raise DataStructureError(
-                    f"CEN registry structure changed: {type(e).__name__} {e}"
+                    f"CEN location data structure changed: {type(e).__name__} {e}"
                 ) from e
             params["page"] = int(params["page"]) + 1
 
@@ -129,16 +135,16 @@ class CenCoordinateRegistry:
                 }
             )
         except KeyError as e:
-            raise DataStructureError(f"CEN registry is missing column {e}") from e
+            raise DataStructureError(f"CEN location data is missing column {e}") from e
 
         return df.drop_duplicates("id_central").reset_index(drop=True)
 
     @staticmethod
     def _add_latlon(df: pd.DataFrame) -> pd.DataFrame:
-        """Add lat/lon (WGS84) columns, converted from the registry's UTM fields.
+        """Add lat/lon (WGS84) columns, converted from the location data's UTM fields.
 
         Args:
-            df (pd.DataFrame): Registry rows with the API's UTM fields, as text.
+            df (pd.DataFrame): Location data rows with the API's UTM fields, as text.
 
         Returns:
             pd.DataFrame: The rows with 'lat' and 'lon' added (empty where not convertible).
@@ -152,7 +158,7 @@ class CenCoordinateRegistry:
         df = df.assign(lat=[lat for lat, _ in latlon], lon=[lon for _, lon in latlon])
 
         logger.info(
-            f"Loaded {len(df)} EGEs from CEN coordinate registry, "
+            f"Loaded {len(df)} EGEs from CEN location data, "
             f"{int(df['lat'].notna().sum())} with valid coordinates."
         )
         return df
@@ -200,6 +206,4 @@ def utm_to_latlon(easting, northing, zone) -> tuple[float | None, float | None]:
 
 
 if __name__ == "__main__":
-    registry = CenCoordinateRegistry(
-        token="<cen_token>", cache_dir=Path("my/path/cen/coordinates")
-    )
+    cen_loc = CenLocator(token="<cen_token>", cache_dir=Path("my/path/cen/coordinates"))
