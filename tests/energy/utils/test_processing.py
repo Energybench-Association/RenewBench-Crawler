@@ -275,6 +275,38 @@ def test_processor_without_coordinate_finding_skips_its_resources(
         proc = _make(_Processor, tmp_path)
     mock_build.assert_not_called()
     assert proc.shared is None
+    assert proc.region_reg is None
+
+
+def test_add_registry_columns_matches_all_id_formats(tmp_path: Path) -> None:
+    """Happy path: an ID matches however it was read (28, 28.0, '28', 'AFG1 ').
+
+    The code column is left as is, so the output keeps the IDs the operator wrote.
+
+    Args:
+        tmp_path (Path): Pytest-provided temporary directory.
+    """
+    proc = _make(_Processor, tmp_path)
+    proc.df_registry = pd.DataFrame({"id": [28, 29, "AFG1"], "name": ["A", "B", "C"]})
+    df = pd.DataFrame({"code": [28.0, "29", "AFG1 ", None]})
+
+    out = proc._add_registry_columns(df, "code", ["name"])
+
+    assert out["official.name"].tolist()[:3] == ["A", "B", "C"]
+    assert pd.isna(out.loc[3, "official.name"])  # no ID: no match, not a missing one's
+    assert out["code"].tolist()[:3] == [28.0, "29", "AFG1 "]
+
+
+def test_add_registry_columns_without_registry_raises(tmp_path: Path) -> None:
+    """Failure path: an operator without a registry has no columns to join.
+
+    Args:
+        tmp_path (Path): Pytest-provided temporary directory.
+    """
+    with pytest.raises(TypeError, match="no registry"):
+        _make(_Processor, tmp_path)._add_registry_columns(
+            pd.DataFrame({"code": ["1"]}), "code", []
+        )
 
 
 def test_review_files_written_only_with_rows(tmp_path: Path) -> None:

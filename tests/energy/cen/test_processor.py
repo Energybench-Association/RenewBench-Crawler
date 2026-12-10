@@ -15,11 +15,13 @@ import xarray as xr
 from shapely.geometry import Polygon
 
 from rbc.config.schema import PublishConfig, PublishLsdf, PublishS3
+from rbc.coordinates.mappings import SYSOP_NAME_COL
 from rbc.coordinates.pipelines import SharedResources
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.energy.cen import processor
 from rbc.energy.cen.processor import (
     CODE_COL,
+    CONFIG_COL,
     NAME_COL,
     REGISTRY_RENAMES,
     CenProcessor,
@@ -307,24 +309,6 @@ def test_registry_columns_renamed(make_processor: Callable) -> None:
     assert set(REGISTRY_RENAMES.values()) <= set(proc.df_registry.columns)
 
 
-def test_add_registry_columns_matches_all_id_formats(make_processor: Callable) -> None:
-    """Happy path: an ID matches whether it's read as 28, 28.0 or '28'.
-
-    The raw code column is left as is, so the output keeps the IDs CEN wrote, and runs
-    stay comparable with those made without the registry.
-
-    Args:
-        make_processor (Callable): Factory for processors.
-    """
-    df = pd.DataFrame({CODE_COL: [1.0, "2", None]})
-
-    out = make_processor()._add_registry_columns(df, CODE_COL, ["name"])
-
-    assert out["official.name"].tolist()[:2] == ["TER ALPHA", "PMGD PFV DOÑA RUBENA"]
-    assert pd.isna(out.loc[2, "official.name"])
-    assert out[CODE_COL].tolist()[:2] == [1.0, "2"]
-
-
 # ----------------------------------
 # Tests: official coordinates
 # ----------------------------------
@@ -437,6 +421,45 @@ def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -
         _ege_rows((3.0, "HE QUILLECO"))
     )
     assert out.loc[0, "official.lat"] == -37.4
+
+
+# ----------------------------------
+# Tests: STAC fields
+# ----------------------------------
+def test_stac_fields_take_no_status_from_a_sibling(cen: CenProcessor) -> None:
+    """Edge case: a sibling's registry columns are its donor's, so its status isn't used.
+
+    Args:
+        cen (CenProcessor): The processor.
+    """
+    df_ege_locators = pd.DataFrame(
+        {
+            "id": ["cen-1", "cen-bess-alpha"],
+            SYSOP_NAME_COL: ["TER ALPHA", "BESS ALPHA"],
+            "official.status": ["Operativa", "Operativa"],  # the sibling's: its donor's
+            "sibling_of": [None, "TER ALPHA"],
+        }
+    )
+    df_ege_sysop = pd.DataFrame(
+        {
+            "id": ["cen-1", "cen-bess-alpha"],
+            CONFIG_COL: [10, 20],
+            "operator": ["GEN SA", None],
+            "generation_capacity": [50.0, 10.0],
+            "fuel_type": ["Térmica", "BESS"],
+            "fuel_subtype": ["Diésel", "Inyección"],
+        }
+    )
+
+    out = cen._get_stac_fields(
+        df_ege_locators,
+        df_ege_sysop,
+        active_periods=pd.Series(dtype=object),
+        totals=pd.Series(dtype=float),
+    )
+
+    assert out.loc["cen-1", "status"] == "active"
+    assert pd.isna(out.loc["cen-bess-alpha", "status"])
 
 
 # ----------------------------------

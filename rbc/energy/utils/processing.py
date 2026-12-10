@@ -24,6 +24,7 @@ from rbc.config.schema import PublishConfig
 from rbc.coordinates.load import Run, load_runs
 from rbc.coordinates.map import build_map
 from rbc.coordinates.mappings import (
+    OFFICIAL_LOCATOR,
     OPERATOR_METADATA,
     SYSOP_CODE_COL,
     SYSOP_NAME_COL,
@@ -31,6 +32,7 @@ from rbc.coordinates.mappings import (
 )
 from rbc.coordinates.orchestrator import find_coordinates
 from rbc.coordinates.pipelines import SharedResources, build_shared_resources
+from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.utils.values import normalize_name
 from rbc.energy.utils.stac.entity import EntityTypeDefiner, entity_ids
 from rbc.energy.utils.stac.geometry import geometries
@@ -118,6 +120,10 @@ class EnergyProcessor(ABC):
         periods (list[str] | None): Years or months of raw data to process (None: all).
         meta (OperatorInfo): The operator's metadata (s. OPERATOR_METADATA).
         shared (SharedResources | None): Coordinate finding's resources, None without it.
+        region_reg (RegionRegistry | None): Natural Earth region lookup (from `shared`),
+            None without coordinate finding.
+        df_registry (pd.DataFrame | None): The operator's own EGE registry, one row per ID
+            in "id" (s. `_add_registry_columns`), set by the child; None without one.
     """
 
     DATASET: ClassVar[DatasetInfo]
@@ -176,17 +182,26 @@ class EnergyProcessor(ABC):
         if publish:
             publish_cfg.check_publishable()
 
+        # Sysop-specific metadata required for performing processing
         self.meta = OPERATOR_METADATA[self.DATASET.sysop]
         self.name_col = self.meta["name_col"]
         self.code_col = self.meta.get("code_col")
-
         self.run_coordinate_finding_pipeline = self.meta["name_matchable"]
+
+        # Resources for coordinate finding
         self.shared: SharedResources | None = None
 
         if self.run_coordinate_finding_pipeline:
             self.shared = build_shared_resources(
                 sysop=self.DATASET.sysop, resources_dir=self.resources_dir
             )
+
+        self.df_registry: pd.DataFrame | None = None
+
+        # Resources for geometry definitions
+        self.region_reg: RegionRegistry | None = (
+            self.shared.region_reg if self.shared else None
+        )
 
     # ------------------------------------------------------------------
     # ENTRYPOINT
@@ -475,9 +490,8 @@ class EnergyProcessor(ABC):
         df_stac = df_stac.fillna(self.STAC_DEFAULTS)
 
         # define geometry
-        region_reg = self.shared.region_reg if self.shared else None
         df_stac["geometry"] = geometries(
-            df_stac, country=self.meta["country"], region_reg=region_reg
+            df_stac, country=self.meta["country"], region_reg=self.region_reg
         )
         return df_stac
 
@@ -559,6 +573,47 @@ class EnergyProcessor(ABC):
                 )
             seen[gid] = key
         return keys.map(lookup)
+
+    def _add_registry_columns(
+        self, df_ege_sysop: pd.DataFrame, code_col: str, cols: list[str]
+    ) -> pd.DataFrame:
+        """Join a sysop's registry columns to the df_ege's rows by EGE ID as 'official.<col>'.
+
+        This method is a helper for _get_own_coordinates and should only be called by child
+        classes that have a self.df_registry!
+        To ensure correct matching, IDs are first cleaned via _codes_as_text and stripping
+        (e.g. 28 = 28.0 = '28' or 'AFG1 ' = 'AFG1').
+
+        Args:
+            df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files,
+                with IDs in the given `code_col`.
+            code_col (str): Name of the column holding the ID (e.g. 'Asset Short Name').
+            cols (list[str]): The list of registry columns to join (from child `df_registry`).
+
+        Returns:
+            pd.DataFrame: The rows with "official.id" and the 'official.<col>' columns
+                added, empty where an EGE isn't in the registry (or has no ID).
+
+        Raises:
+            TypeError: If the operator has no registry (`df_registry`).
+        """
+        if self.df_registry is None:
+            raise TypeError(f"{type(self).__name__} has no registry (`df_registry`).")
+
+        # rename registry columns to include "official." prefix
+        df_reg = self.df_registry[["id", *cols]].rename(
+            columns=lambda c: f"{OFFICIAL_LOCATOR}.{c}"
+        )
+
+        # clean ID columns of both Dataframes for matching
+        df_reg_key = self._codes_as_text(df_reg[f"{OFFICIAL_LOCATOR}.id"]).str.strip()
+        df_reg = df_reg.assign(_key=df_reg_key).dropna(subset="_key")
+
+        df_ege_sysop_key = self._codes_as_text(df_ege_sysop[code_col]).str.strip()
+        df_ege_sysop = df_ege_sysop.assign(_key=df_ege_sysop_key)
+
+        # "left"-join Dataframes, so that EGEs not in the registry keep empty values
+        return df_ege_sysop.merge(df_reg, on="_key", how="left").drop(columns="_key")
 
     @staticmethod
     def _codes_as_text(codes: pd.Series) -> pd.Series:

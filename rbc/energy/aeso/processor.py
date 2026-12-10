@@ -223,11 +223,10 @@ class AesoProcessor(EnergyProcessor):
         # 3. add the region: Alberta for all except for one single registry point outside it
         df_ege_locators[f"{OFFICIAL_LOCATOR}.region"] = REGION
         off_region = pd.Index([])
-        region_reg = self.shared.region_reg if self.shared else None
-        if region_reg is not None:
+        if self.region_reg is not None:
             levels = pd.Series(
                 [
-                    region_reg.classify_match(COUNTRY, REGION, (lat, lon))
+                    self.region_reg.classify_match(COUNTRY, REGION, (lat, lon))
                     for lat, lon in zip(
                         df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
                         df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lon"],
@@ -383,33 +382,6 @@ class AesoProcessor(EnergyProcessor):
     # ------------------------------------------------------------------
     # SECONDARY HELPERS
     # ------------------------------------------------------------------
-    def _add_registry_columns(
-        self, df: pd.DataFrame, code_col: str, cols: list[str]
-    ) -> pd.DataFrame:
-        """Join the official AESO registry columns to the rows by EGE ID, as 'official.<col>'.
-
-        Args:
-            df (pd.DataFrame): Rows of EGEs, with their AESO ID in `code_col`.
-            code_col (str): Name of the column holding the AESO ID (e.g. 'AFG1').
-            cols (list[str]): Registry columns to join (s.
-                `AesoCoordinateRegistry._combine_by_asset`).
-
-        Returns:
-            pd.DataFrame: The rows with "official.id" and the 'official.<col>' columns added.
-        """
-        key = df[code_col].astype("string").str.strip()  # 'AFG1 ' = 'AFG1'
-        registry = self.df_registry[["id", *cols]].rename(
-            columns=lambda c: f"{OFFICIAL_LOCATOR}.{c}"
-        )
-        # left join, so EGEs not in the registry keep empty values.
-        return (
-            df.assign(_key=key)  # the code column itself is left as is
-            .merge(
-                registry, left_on="_key", right_on=f"{OFFICIAL_LOCATOR}.id", how="left"
-            )
-            .drop(columns="_key")
-        )
-
     @staticmethod
     def _strip_codes(names: pd.Series, codes: pd.Series) -> pd.Series:
         """Remove AESO's code from the start of its names ('AFG1 APF Athabasca').

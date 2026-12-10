@@ -268,12 +268,11 @@ class CenProcessor(EnergyProcessor):
 
         # 4. sanity check: the registry point should lie in the registry's own region
         off_region = pd.Index([])
-        region_reg = self.shared.region_reg if self.shared else None
-        if region_reg is not None:
+        if self.region_reg is not None:
             located = df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"].notna()
             levels = pd.Series(
                 [
-                    region_reg.classify_match(COUNTRY, region, (lat, lon))
+                    self.region_reg.classify_match(COUNTRY, region, (lat, lon))
                     for region, lat, lon in zip(
                         df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.region"],
                         df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
@@ -583,32 +582,3 @@ class CenProcessor(EnergyProcessor):
         )
         fields = fields[~fields.index.duplicated()]  # a registry ID listed twice
         return fields.join(fields_sysop)
-
-    # ------------------------------------------------------------------
-    # SECONDARY HELPERS
-    # ------------------------------------------------------------------
-    def _add_registry_columns(
-        self, df: pd.DataFrame, code_col: str, cols: list[str]
-    ) -> pd.DataFrame:
-        """Join the official CEN registry columns to the rows by EGE ID, as 'official.<col>'.
-
-        Args:
-            df (pd.DataFrame): Rows of EGEs, with their CEN ID in `code_col`.
-            code_col (str): Name of the column holding the CEN ID (e.g. 28.0 or '28').
-            cols (list[str]): Registry columns to join (s. `REGISTRY_RENAMES`).
-
-        Returns:
-            pd.DataFrame: The rows with "official.id" and the 'official.<col>' columns added.
-        """
-        key = pd.to_numeric(df[code_col], errors="coerce").astype("Int64")  # '28.0'=28
-        registry = self.df_registry[["id", *cols]].rename(
-            columns=lambda c: f"{OFFICIAL_LOCATOR}.{c}"
-        )
-        # left join, so EGEs not in the registry (or without an ID) keep empty values.
-        return (
-            df.assign(_key=key)  # the code column itself is left as is
-            .merge(
-                registry, left_on="_key", right_on=f"{OFFICIAL_LOCATOR}.id", how="left"
-            )
-            .drop(columns="_key")
-        )
