@@ -55,15 +55,25 @@ EGE_NAME_BASE_TRANSLATIONS = {
     "Industrial": "industrial",
     "Resíduos": "waste",
     # from Operator (ONS)
-    "Central": "power plant",
+    "Central": "power station",
     "Pequena": "small",
-    "Gov": "operator",
+    "Usi": "power station",  # usina (e.g. "Usi PCH Conjunto Blumenau")
+    "PCH": "small hydroelectric power station",  # pequ. central hidr. ("PCH Anhanguera")
+    "UTE": "thermal power station",  # usina termelétrica (e.g. "UTE Distrito 1")
     "Governador": "operator",
+    "Gov": "operator",
+    "Eol": "wind",  # = eólico/eólica (e.g. "Conj. Eol. Brotas de Macaúbas")
+    "Fotov": "solar photovoltaic",  # = fotovoltaica (e.g. "PQU SPSP FOTOV MMGD")
+    "FV": "solar photovoltaic",  # e.g. "Conj. FV SJP"
+    "Hid": "hydro",  # = hidráulica (e.g. "PQU SPMG HID - CARGA GLOBAL")
+    "Hidra": "hydro",  # e.g. "PQU TO NORTE HIDRA - CARGA GLOBAL"
+    "Term": "thermal",  # = térmica (e.g. "PQU SPSP TERM - CARGA GLOBAL")
+    "Ter": "thermal",  # e.g. "PQU TO NORTE TER - CARGA GLOBAL"
     # from Locator (OSM)
     "Casa": "house",
     "Força": "power",
     "Usina": "power station",
-    "UHE": "hydroelectric power station",
+    "UHE": "hydroelectric power station",  # usina hidrelétrica (e.g. UHE Santo Antonio)
     "Barragem": "dam",
 }
 EGE_NAME_TRANSLATIONS = EGE_NAME_BASE_TRANSLATIONS.copy()
