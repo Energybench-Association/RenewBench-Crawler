@@ -88,7 +88,7 @@ def load_runs(
                 if not files:
                     logger.info(f"No raw files for {periods} in {csv_dir}. Skipping...")
                     continue
-            df = recover_names(_load_ege_rows(files, sysop), csv_dir, sysop, name)
+            df = _recover_names(_load_ege_rows(files, sysop), csv_dir, sysop, name)
         except Exception as e:
             logger.exception(
                 f"Error occurred while loading {csv_dir}: {e}. Skipping..."
@@ -136,29 +136,32 @@ def _collect_dirs(input_paths: list[Path | str]) -> list[Path]:
 def _load_ege_rows(files: tuple[Path, ...], sysop: str) -> pd.DataFrame:
     """Read the distinct EGE rows of an operator's CSVs, one file at a time.
 
-    Only the columns the operator's metadata names are read, as they are all coordinate
-    finding uses. Memory so grows with the number of EGEs, not of timestamps. Keeping
-    each combo's first row in file order leaves the pipeline's own dedupe unchanged.
+    Only the columns specified in the sysop's metadata are read, as they are the only ones
+    coordinate finding needs. Memory therefors grows with the number of EGEs, not timestamps.
+    The rows are sorted by newest first (= EGEs last appearance), so the pipeline's dedupe
+    step (which keeps an EGE's first row) uses the newest name variant. This is important
+    as operators sometimes rename their EGEs (e.g. CEN 137 'TER CMPC BUCALEMU' -> 'TER LAJA').
 
     Args:
-        files (tuple[Path, ...]): The operator's raw CSV files, in the order to read them.
+        files (tuple[Path, ...]): The operator's raw CSV files, oldest first.
         sysop (str): Name of the system operator, e.g. "entsoe".
 
     Returns:
-        pd.DataFrame: The distinct EGE rows, empty if there are no files.
+        pd.DataFrame: The distinct EGE rows (newest first), empty if there are no files.
     """
     meta: dict[str, Any] = dict(OPERATOR_METADATA[sysop])
     cols = {meta[attr] for attr in OPERATOR_COLUMNS if meta.get(attr)}
 
     all_dfs = [
-        load_df_from_file(p, usecols=lambda c: c in cols).drop_duplicates()
+        load_df_from_file(p, usecols=lambda c: c in cols).drop_duplicates(keep="last")
         for p in files
     ]
     if not all_dfs:
         logger.warning(f"No CSV files found for '{sysop}' in this directory.")
         return pd.DataFrame()
 
-    return pd.concat(all_dfs, ignore_index=True).drop_duplicates(ignore_index=True)
+    df = pd.concat(all_dfs, ignore_index=True).drop_duplicates(keep="last")
+    return df.iloc[::-1].reset_index(drop=True)  # newest first
 
 
 def _get_run_name_and_zone(input_dir: Path) -> tuple[str, str | None]:
@@ -269,7 +272,7 @@ def _find_ege_names_by_code(
     return found
 
 
-def recover_names(
+def _recover_names(
     df: pd.DataFrame, csv_dir: Path, sysop: str, run: str = ""
 ) -> pd.DataFrame:
     """Fill in the EGE names missing from a directory's rows from its other resolutions.
