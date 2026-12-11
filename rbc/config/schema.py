@@ -334,7 +334,10 @@ class RegridHealpixConfig(BaseModel):
         source (Literal): Name of the data source.
         raw_data_base_dir (Path): Shared root for all sources' raw data.
         dst_data_base_dir (Path): Shared root for the regridded HEALPix
-            output, weight cache, and checkpoint files.
+            output.
+        resources_dir (Path): Shared root for the ESMF weight cache and the
+            regrid checkpoints, kept across releases (s.
+            `rbc.weather.utils.weights_cache_dir`).
         healpix_min_level (int): Shared coarsest HEALPix level across sources.
         healpix_max_level (dict[str, int]): Finest HEALPix level per source.
         compressor (Literal): Zarr compression codec; "none" writes raw bytes.
@@ -347,6 +350,7 @@ class RegridHealpixConfig(BaseModel):
     source: Literal["regrid_healpix"] = "regrid_healpix"
     raw_data_base_dir: Path
     dst_data_base_dir: Path
+    resources_dir: Path
     healpix_min_level: int
     healpix_max_level: dict[str, int]
     compressor: Literal["zlib", "zstd", "none"] = "zlib"

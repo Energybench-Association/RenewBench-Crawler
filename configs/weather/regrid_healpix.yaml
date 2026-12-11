@@ -1,5 +1,6 @@
 raw_data_base_dir: /lsdf/raw/weather/
 dst_data_base_dir: /lsdf/processed/weather/healpix/
+resources_dir: /lsdf/kit/scc/projects/renewbench/regrid_resources/
 healpix_min_level: 0
 healpix_max_level:
   era5: 8

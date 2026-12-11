@@ -247,6 +247,40 @@ def raw_data_dir(base_dir: Path, raw_folder: str, sub_folder: str) -> Path:
     return Path(base_dir, raw_folder, sub_folder)
 
 
+def checkpoint_path(resources_dir: Path, model_name: str, time_res: str) -> Path:
+    """Return the regrid checkpoint file for one (model_name, time_res).
+
+    The checkpoint tracks what a `GridRegridder` has finished writing to one
+    repository, so it is keyed like the repository and shared across releases.
+
+    Args:
+        resources_dir (Path): Root for regrid resources, shared across releases.
+        model_name (str): Contract "model_name".
+        time_res (str): "1h" or "20min".
+
+    Returns:
+        Path: "<resources_dir>/<model_name>/<time_res>/status.pickle".
+    """
+    return Path(resources_dir, model_name, time_res, "status.pickle")
+
+
+def weights_cache_dir(resources_dir: Path, model_name: str) -> Path:
+    """Return the ESMF weight-cache directory for one model_name.
+
+    Keyed by model_name only: weights depend solely on horizontal grid
+    geometry, which is identical across temporal resolutions of the same
+    physical grid.
+
+    Args:
+        resources_dir (Path): Root for regrid resources, shared across releases.
+        model_name (str): Contract "model_name".
+
+    Returns:
+        Path: "<resources_dir>/<model_name>/weights_cache/".
+    """
+    return Path(resources_dir, model_name, "weights_cache")
+
+
 def get_short_param(variable: str, mapping: dict[str, str]) -> str:
     """Convert a variable name to its parameter short code using the provided mapping.
 

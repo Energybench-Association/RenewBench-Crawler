@@ -1,15 +1,23 @@
 #!/usr/bin/env python
 """HEALPIX PYRAMID REGRIDDING SCRIPT.
 
-Regrid weather reanalysis sources onto a shared HEALPix pyramid and write
-each (model_name, time_res, healpix_level) into its own Zarr store.
+Regrid weather reanalysis sources onto a shared HEALPix pyramid and write each
+(model_name, time_res) into one Icechunk repository, one group per level.
+
+One commit per month: the coordinator reserves the month, hands each task a
+fork of its session, merges the forks the workers return, and commits. Only
+then are the month's keys recorded in the checkpoint, so a crash costs the
+month and never leaves a key recorded that isn't durable.
 """
 
 import argparse
 from argparse import ArgumentParser
+from collections import defaultdict
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from pathlib import Path
 from typing import Any
 
+import icechunk as ic
 import pandas as pd
 from loguru import logger
 
@@ -19,6 +27,7 @@ from rbc.weather.regridding.barra2 import Barra2Regridder
 from rbc.weather.regridding.era5 import Era5Regridder
 from rbc.weather.regridding.icon_dream import IconDreamRegridder
 from rbc.weather.regridding.store import HealpixZarrWriter
+from rbc.weather.utils import checkpoint_path, weights_cache_dir
 
 SOURCE = "regrid_healpix"
 
@@ -195,7 +204,6 @@ def _build(name: str, args: argparse.Namespace, cfg: Any) -> tuple:
     time_res = _TIME_RES[name]
 
     writer = HealpixZarrWriter(
-        base_dir=cfg.dst_data_base_dir,
         min_level=min_level,
         compressor=cfg.compressor,
         compression_level=cfg.compression_level,
@@ -205,8 +213,8 @@ def _build(name: str, args: argparse.Namespace, cfg: Any) -> tuple:
     regridder = REGRIDDER_CLASSES[name](
         raw_dir=cfg.raw_data_base_dir,
         source_name=name,
-        weights_cache_dir=writer.weights_cache_dir(model_name),
-        checkpoint_path=writer.checkpoint_path(model_name, time_res),
+        weights_cache_dir=weights_cache_dir(cfg.resources_dir, model_name),
+        checkpoint_path=checkpoint_path(cfg.resources_dir, model_name, time_res),
         min_level=min_level,
         max_level=_parse_max_level_overrides(args.healpix_max_level).get(
             name, cfg.healpix_max_level[name]
@@ -223,85 +231,175 @@ def _build(name: str, args: argparse.Namespace, cfg: Any) -> tuple:
 
 
 def _regrid_key(
-    name: str, key: tuple, args: argparse.Namespace, cfg: Any
-) -> tuple | None:
-    """Regrid and write one `(year, month, variable)` key.
+    name: str, key: tuple, session: Any, args: argparse.Namespace, cfg: Any
+) -> tuple:
+    """Regrid one `(year, month, variable)` key and write it through `session`.
 
-    The unit of work handed to a worker. It does not touch the checkpoint:
-    the manager records the key once this returns, so that a worker dying
-    mid-write leaves the key unfinished.
+    The unit of work handed to a worker. It touches neither the checkpoint nor
+    the repository's branch: the coordinator merges the session back, commits,
+    and only then records the key, so a worker dying mid-write leaves the key
+    unfinished.
 
     Args:
         name (str): Source key, e.g. "icon_dream_global".
         key (tuple): The (year, month, variable) key to regrid.
+        session (Any): The `ForkSession` to write through, or the
+            coordinator's own session for a key that creates arrays.
         args (argparse.Namespace): Parsed command-line flags.
         cfg (Any): Loaded regrid_healpix configuration.
 
     Returns:
-        tuple | None: The key that was written, for the manager to record,
-            or None on a dry run, which writes nothing.
+        tuple: (the key, the session it was written through). The key is None
+            if the source held no data for it, which writes nothing.
     """
-    writer, regridder, model_name, time_res = _build(name, args, cfg)
+    writer, regridder, _, _ = _build(name, args, cfg)
     pyramid = regridder.regrid_key(key)
     if not pyramid:
-        return None
+        return None, session
     writer.append(
-        model_name=model_name,
-        time_res=time_res,
+        session,
         task=key,
         pyramid=pyramid,
         encoding=regridder.encoding_for(key[-1]),
         quantization_step=regridder.quantization_step(key[-1]),
     )
-    writer.emit_stac_item(
-        model_name=model_name, time_res=time_res, task=key, pyramid=pyramid
-    )
-    return key
+    return key, session
 
 
-def _mark(regridder: Any, key: tuple | None) -> None:
-    """Record a finished key, ignoring the dry runs that wrote nothing.
+def _by_month(keys: list[tuple]) -> list[tuple[tuple, list[tuple]]]:
+    """Group keys by the month they write, in chronological order.
+
+    One commit covers one month, so the month is the unit the coordinator
+    hands out, merges and records.
 
     Args:
-        regridder (Any): The manager's regridder, which owns the checkpoint.
-        key (tuple | None): Return value of `_regrid_key()`.
+        keys (list[tuple]): The (year, month, variable) keys to regrid.
+
+    Returns:
+        list[tuple[tuple, list[tuple]]]: ((year, month), its keys) pairs.
     """
-    if key is not None:
-        regridder.mark_done(key)
+    months: dict[tuple, list[tuple]] = defaultdict(list)
+    for key in keys:
+        months[key[:2]].append(key)
+    return sorted(months.items())
 
 
-def _run_pool(
-    name: str, keys: list[tuple], regridder: Any, args: argparse.Namespace, cfg: Any
-) -> list[tuple]:
-    """Regrid every key over a worker pool, recording each one as it lands.
+def _split_by_novelty(keys: list[tuple], seen: set[str]) -> tuple[list, list]:
+    """Split a month's keys into those that may create arrays and the rest.
+
+    A variable's first key creates its array and, for a 3D variable, the
+    vertical coordinate its level set needs. That coordinate is shared, and
+    two forks creating the same array cannot be merged, so such keys run in
+    the coordinator's own session instead of a fork. The checkpoint is the
+    test: a variable no finished key ever named has nothing in the repository
+    yet. Losing the checkpoint therefore costs speed, never correctness.
+
+    Args:
+        keys (list[tuple]): One month's (year, month, variable) keys.
+        seen (set[str]): Variables the checkpoint already knows.
+
+    Returns:
+        tuple[list, list]: (keys to run in the coordinator, keys to fork).
+    """
+    serial, parallel = [], []
+    for key in keys:
+        if key[-1] in seen:
+            parallel.append(key)
+        else:
+            serial.append(key)
+            seen.add(key[-1])  # its first key creates it; later ones may fork
+    return serial, parallel
+
+
+def _run_month(
+    name: str,
+    keys: list[tuple],
+    session: ic.Session,
+    seen: set[str],
+    args: argparse.Namespace,
+    cfg: Any,
+) -> tuple[list[tuple], list[tuple]]:
+    """Regrid one month's keys into `session`, merging every fork back into it.
 
     Args:
         name (str): Source key, e.g. "icon_dream_global".
-        keys (list[tuple]): The keys to hand out.
-        regridder (Any): The manager's regridder, which owns the checkpoint.
+        keys (list[tuple]): That month's keys.
+        session (ic.Session): The coordinator's session for this month.
+        seen (set[str]): Variables the checkpoint already knows; grows here.
         args (argparse.Namespace): Parsed command-line flags.
         cfg (Any): Loaded regrid_healpix configuration.
 
     Returns:
-        list[tuple]: The keys whose worker raised.
+        tuple[list[tuple], list[tuple]]: (keys written, keys whose task
+            raised). A key the source had no data for counts as neither.
     """
+    written: list[tuple] = []
     failed: list[tuple] = []
+    serial, parallel = _split_by_novelty(keys, seen)
+    if serial:
+        logger.info(
+            f"'{name}': {len(serial)} key(s) create arrays and run in the "
+            f"coordinator: {[k[-1] for k in serial]}"
+        )
+    for key in serial:
+        try:
+            done, _ = _regrid_key(name, key, session, args, cfg)
+            if done:
+                written.append(done)
+        except Exception:
+            failed.append(key)
+            logger.exception(f"'{name}': task {key} failed.")
+
+    if not parallel:
+        return written, failed
+
+    # One fork per task, all taken before any worker starts: a fork sees the
+    # session's uncommitted changes, so the arrays the serial keys just
+    # created are visible to them.
+    forks = {key: session.fork() for key in parallel}
+    merge_back = []
     with ProcessPoolExecutor(max_workers=args.workers) as pool:
-        futures = {pool.submit(_regrid_key, name, key, args, cfg): key for key in keys}
+        futures = {
+            pool.submit(_regrid_key, name, key, fork, args, cfg): key
+            for key, fork in forks.items()
+        }
         # as_completed hands the next free task to the next free worker, so a
         # short 2D variable never waits behind a long 3D one.
-        for done in as_completed(futures):
+        for future in as_completed(futures):
             try:
                 # Raises what the worker raised, so a failed key is reported
                 # rather than recorded as finished.
-                _mark(regridder, done.result())
+                done, fork = future.result()
+                merge_back.append(fork)
+                if done:
+                    written.append(done)
             except Exception:
                 # Caught, because letting it out of the `with` would leave the
-                # pool's shutdown waiting for every task still queued -- hours
-                # in which the manager records none of the keys that succeed.
-                failed.append(futures[done])
-                logger.exception(f"'{name}': task {futures[done]} failed.")
-    return failed
+                # pool's shutdown waiting for every task still queued.
+                failed.append(futures[future])
+                logger.exception(f"'{name}': task {futures[future]} failed.")
+
+    if merge_back:
+        session.merge(*merge_back)
+    return written, failed
+
+
+def _repository(cfg: Any, model_name: str, time_res: str) -> ic.Repository:
+    """Open (or create) one source's repository.
+
+    Args:
+        cfg (Any): Loaded regrid_healpix configuration.
+        model_name (str): Contract "model_name".
+        time_res (str): "1h" or "20min".
+
+    Returns:
+        ic.Repository: The repository for this (model_name, time_res).
+    """
+    # Local for now; the publish route and the ISO resolution in the prefix
+    # follow once the processor owns this (s. the plan's step 6).
+    path = Path(cfg.dst_data_base_dir, model_name, time_res, "repository")
+    path.mkdir(parents=True, exist_ok=True)
+    return ic.Repository.open_or_create(ic.local_filesystem_storage(str(path)))
 
 
 def main() -> None:
@@ -322,27 +420,53 @@ def main() -> None:
             logger.info(f"'{name}': nothing left to regrid.")
             continue
 
-        # Reserved before any worker starts: the axis can only grow forwards,
-        # so a worker reaching a later month first would lock the earlier
-        # ones out. A dry run creates no store to reserve in.
-        if not args.dry_run:
-            times = pd.DatetimeIndex([]).append(
-                [regridder.expected_times(task) for task in regridder.tasks()]
-            )
-            writer.reserve_time_axis(
-                model_name,
-                time_res,
-                times.sort_values(),
-                range(regridder.min_level, regridder.max_level + 1),
-            )
-
-        logger.info(f"'{name}': {len(keys)} task(s) over {args.workers} worker(s).")
-        if args.workers == 1:
+        if args.dry_run:
+            logger.info(f"'{name}': {len(keys)} task(s) pending, writing nothing.")
             for key in keys:
-                _mark(regridder, _regrid_key(name, key, args, cfg))
+                regridder.regrid_key(key)
             continue
 
-        failed += _run_pool(name, keys, regridder, args, cfg)
+        repo = _repository(cfg, model_name, time_res)
+        months = _by_month(keys)
+        logger.info(
+            f"'{name}': {len(keys)} task(s) in {len(months)} month(s) over "
+            f"{args.workers} worker(s)."
+        )
+
+        # Reserved before any worker starts: the axis can only grow forwards,
+        # so a worker reaching a later month first would lock the earlier ones
+        # out. The levels' cell coordinates come with it, since a fork may not
+        # create them.
+        session = repo.writable_session("main")
+        times = pd.DatetimeIndex([]).append(
+            [regridder.expected_times(task) for task in regridder.tasks()]
+        )
+        writer.reserve_levels(
+            session,
+            times.sort_values(),
+            range(regridder.min_level, regridder.max_level + 1),
+        )
+        if session.has_uncommitted_changes:
+            session.commit(f"{name}: reserve {times.size} timesteps")
+
+        seen = {key[-1] for key in regridder.checkpoint}
+        for month, month_keys in months:
+            session = repo.writable_session("main")
+            written, month_failed = _run_month(
+                name, month_keys, session, seen, args, cfg
+            )
+            failed += month_failed
+            if not written:
+                continue
+            # Committed first, recorded second: a key in the checkpoint must
+            # always be one a reader can find.
+            snapshot = session.commit(f"{name}: {month[0]}-{month[1]}")
+            for key in written:
+                regridder.mark_done(key)
+            logger.info(
+                f"'{name}': {month[0]}-{month[1]} committed as {snapshot}, "
+                f"{len(written)} key(s) recorded."
+            )
 
     if failed:
         raise RuntimeError(
