@@ -59,9 +59,11 @@ def source_configs(tmp_path: Path) -> dict:
             "paths": {"dst_dir_raw": str(Path(tmp_path, "icon_dream_global"))},
         },
         "regrid_healpix": {
-            "raw_data_base_dir": str(Path(tmp_path, "raw_weather")),
-            "dst_data_base_dir": str(Path(tmp_path, "processed_weather")),
-            "resources_dir": str(Path(tmp_path, "regrid_resources")),
+            "paths": {
+                "dst_dir_raw": str(Path(tmp_path, "raw_weather")),
+                "dst_dir_proc": str(Path(tmp_path, "work_weather")),
+                "resources_dir": str(Path(tmp_path, "regrid_resources")),
+            },
             "healpix_min_level": 4,
             "healpix_max_level": {
                 "era5": 7,

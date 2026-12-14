@@ -211,10 +211,10 @@ def _build(name: str, args: argparse.Namespace, cfg: Any) -> tuple:
         block_memory_mb=cfg.block_memory_mb,
     )
     regridder = REGRIDDER_CLASSES[name](
-        raw_dir=cfg.raw_data_base_dir,
+        raw_dir=cfg.paths.dst_dir_raw,
         source_name=name,
-        weights_cache_dir=weights_cache_dir(cfg.resources_dir, model_name),
-        checkpoint_path=checkpoint_path(cfg.resources_dir, model_name, time_res),
+        weights_cache_dir=weights_cache_dir(cfg.paths.resources_dir, model_name),
+        checkpoint_path=checkpoint_path(cfg.paths.resources_dir, model_name, time_res),
         min_level=min_level,
         max_level=_parse_max_level_overrides(args.healpix_max_level).get(
             name, cfg.healpix_max_level[name]
@@ -395,9 +395,10 @@ def _repository(cfg: Any, model_name: str, time_res: str) -> ic.Repository:
     Returns:
         ic.Repository: The repository for this (model_name, time_res).
     """
-    # Local for now; the publish route and the ISO resolution in the prefix
-    # follow once the processor owns this (s. the plan's step 6).
-    path = Path(cfg.dst_data_base_dir, model_name, time_res, "repository")
+    # Inside the run's work directory for now, where --no-publish will keep it
+    # too; the publish route and the ISO resolution in the prefix follow once
+    # the processor owns this.
+    path = Path(cfg.paths.dst_dir_proc, "icechunk", model_name, time_res, "repository")
     path.mkdir(parents=True, exist_ok=True)
     return ic.Repository.open_or_create(ic.local_filesystem_storage(str(path)))
 
@@ -408,7 +409,7 @@ def main() -> None:
 
     overrides = parse_key_value_pairs(args.cfg_options) if args.cfg_options else None
     cfg = load_config(source=SOURCE, overrides=overrides)
-    setup_logging(output_dir=cfg.dst_data_base_dir)
+    setup_logging(output_dir=cfg.paths.dst_dir_proc)
     logger.info(f"Flags for the '{SOURCE}' regrid:\n{args}")
     logger.info(f"Config for the '{SOURCE}' regrid:\n{cfg}")
 
