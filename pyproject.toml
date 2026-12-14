@@ -48,6 +48,7 @@ dependencies = [
     "shapely",
     "tqdm",
     "xarray",
+    "xsdata-pydantic<26",  # 26.12 rejects the const= that entsoe-apy's models pass
     "zarr>=3",
 ]
 
