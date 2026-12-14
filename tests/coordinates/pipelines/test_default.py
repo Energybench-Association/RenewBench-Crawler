@@ -88,7 +88,7 @@ def eia_pipeline(
         osm_loc=cast(
             OverpassLocator,
             SimpleNamespace(
-                get_country_df=lambda country_code: pd.DataFrame(
+                get_area_df=lambda area_code: pd.DataFrame(
                     [
                         {
                             "Name": "Unrelated OSM Plant",

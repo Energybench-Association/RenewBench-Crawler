@@ -23,7 +23,7 @@ def mock_expensive_network_io(monkeypatch: pytest.MonkeyPatch) -> None:
         -> use `create_autospec` to return something that passes assert statements.
         The pipelines themselves construct nothing: a locator they are not given is
         simply absent (contributes no candidates).
-    2. `OverpassLocator.get_country_df` requests an OSM df from the Overpass API
+    2. `OverpassLocator.get_area_df` requests an OSM df from the Overpass API
         -> patch to return an empty DataFrame (can be overwritten when true df is needed).
 
     Args:
@@ -36,7 +36,7 @@ def mock_expensive_network_io(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(f"{module}.EICCodeRegistry", create_autospec(EICCodeRegistry))
 
     monkeypatch.setattr(
-        "rbc.coordinates.resources.overpass.OverpassLocator.get_country_df",
+        "rbc.coordinates.resources.overpass.OverpassLocator.get_area_df",
         lambda *args, **kwargs: pd.DataFrame(),
     )
 

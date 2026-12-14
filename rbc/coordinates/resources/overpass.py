@@ -3,10 +3,12 @@
 Source: API (https://overpass-turbo.eu/)
 Data foundation: OpenStreetMap (https://www.openstreetmap.org)
 
-Note: The last two OVERPASS_URLS currently always return a "406 Client Error". The community
-has enforced bans on large requests made by non-custom user agents (e.g. "Mozilla/...")
+Note: The last two OVERPASS_URLS refuse our requests: first with a "406 Client Error", since
+2026-12 with a permanent ban (an "error" answer with HTTP 200). The community has enforced
+bans on large requests made by non-custom user agents (e.g. "Mozilla/...")
 https://community.openstreetmap.org/t/overpass-api-performance-issues/140598/74
-Despite the definition and lots of variants tried, none seems to work.
+Despite the definition and lots of variants tried, none seems to work. Endpoints refusing
+us are skipped for the rest of a run (s. `post_overpass`).
 """
 
 import json
@@ -24,11 +26,18 @@ from rbc.coordinates.match_schema import OSM_SCHEMA
 OVERPASS_URLS = [
     "https://overpass.kumi.systems/api/interpreter",
     "https://overpass.private.coffee/api/interpreter",
-    "https://overpass-api.de/api/interpreter",  # sometimes given 406 Client Error
-    "https://lz4.overpass-api.de/api/interpreter",  # sometimes given 406 Client Error
+    "https://overpass-api.de/api/interpreter",  # sometimes gives 406 Client Error
+    "https://lz4.overpass-api.de/api/interpreter",  # sometimes gives 406 Client Error
 ]
+BLOCKED_OVERPASS_URLS: set[str] = set()
+PERMANENT_BLOCK_CODES = {403, 406}
+RETRY_CODES = {429, 502, 503, 504}  # rate limit or a busy server
+
 OVERPASS_SERVER_TIMEOUT = 300
 OVERPASS_CLIENT_TIMEOUT = OVERPASS_SERVER_TIMEOUT + 60
+MAX_RETRIES = 2
+RETRY_DELAY = 30
+
 HEADER = {
     "User-Agent": (
         "RenewBench-Crawler/1.0 "
@@ -43,13 +52,15 @@ OSM_COLUMNS = OSM_SCHEMA.columns
 class OverpassLocator:
     """Coordinate locator using the OSM Overpass API.
 
-    Meant to be built once per run and shared across all directories of that run, so
-    directories of the same country (e.g. 1h and 15min data, or several bidding zones)
-    reuse one load instead of querying Overpass again. Failed loads (empty DataFrames)
-    are kept too, so a country whose fetch failed isn't retried within the same run.
+    Queries an area by its ISO code: a country ("CA"), or a region of it ("CA-AB") for an
+    operator whose grid is one region. Meant to be built once per run and shared across
+    all directories of that run, so directories of the same area (e.g. 1h and 15min data,
+    or several bidding zones) reuse one load instead of querying Overpass again. Failed
+    loads (empty DataFrames) are kept too, so an area whose fetch failed isn't retried
+    within the same run.
 
     Attributes:
-        cache_dir (Path | None): Directory of the ``overpass_<CC>.*`` files.
+        cache_dir (Path | None): Directory of the ``overpass_<code>.*`` files.
             If None, no local files are read or written.
         update (bool): Ignore existing local files, re-fetch from Overpass and overwrite
             them. Corresponds to the ``--update`` / ``-u`` CLI flag.
@@ -66,34 +77,35 @@ class OverpassLocator:
         """
         self.cache_dir = cache_dir
         self.update = update
-        self._country_dfs: dict[str, pd.DataFrame] = {}  # loaded EGEs per country code
-        logger.info("OverpassLocator initialized (queries Overpass per country).")
+        self._area_dfs: dict[str, pd.DataFrame] = {}  # loaded EGEs per area code
+        logger.info("OverpassLocator initialized (queries Overpass per area).")
 
     # ------------------------------------------------------------------
     # Internal helpers for initialization
     # ------------------------------------------------------------------
-    def _load(self, country_code: str) -> pd.DataFrame:
-        """Load a country's EGEs from local files or the Overpass API.
+    def _load(self, area_code: str) -> pd.DataFrame:
+        """Load an area (country or region)'s EGEs from local files or the Overpass API.
 
         Unless in update mode, uses the local parquet / json file.
-        Otherwise, query Overpass by the ISO 3166-1 alpha-2 tag first (``country_code``) and
-        retry using the OSM relation ID if the initial search failed or returned nothing.
-        If both fail, a stale JSON file from an earlier run is the last resort.
-        Successful queries are saved to the cache_dir as `overpass_<CC>.parquet` & `.json`.
+        Otherwise, query Overpass by the area's ISO tag first (``area_code``) and, for a
+        country, retry using the OSM relation ID if the initial search failed or returned
+        nothing. If both fail, a stale JSON file from an earlier run is the last resort.
+        Successful queries are saved to the cache_dir as `overpass_<code>.parquet` & `.json`.
 
         Args:
-            country_code (str): ISO 3166-1 alpha-2 country code (uppercase).
+            area_code (str): ISO 3166-1 alpha-2 country code or ISO 3166-2 region code
+                in uppercase, e.g. "CA" for Canada or "CA-AB" for Alberta in Canada.
 
         Returns:
-            pd.DataFrame: EGEs in the country (one row per name variant), or an empty
+            pd.DataFrame: EGEs in the area (one row per name variant), or an empty
                 DataFrame if every source failed.
         """
         cache_path: Path | None = None
         parquet_path: Path | None = None
 
         if self.cache_dir is not None:
-            parquet_path = Path(self.cache_dir, f"overpass_{country_code}.parquet")
-            cache_path = Path(self.cache_dir, f"overpass_{country_code}.json")
+            parquet_path = Path(self.cache_dir, f"overpass_{area_code}.parquet")
+            cache_path = Path(self.cache_dir, f"overpass_{area_code}.json")
 
             if not self.update:
                 if parquet_path.is_file():  # Fast: local parquet (proc df, loads in ms)
@@ -108,32 +120,32 @@ class OverpassLocator:
                         if len(df_cached) > 0:
                             logger.info(
                                 f"Loaded {len(df_cached)} OSM rows from JSON cache for "
-                                f"country '{country_code}'."
+                                f"'{area_code}'."
                             )
                             return df_cached
 
         logger.info(
-            f"No cached OSM data found for '{country_code}' or running in update mode: "
+            f"No cached OSM data found for '{area_code}' or running in update mode: "
             "Querying the Overpass API now (this may take a while)..."
         )
 
-        # --- Attempt 1: ISO alpha-2 tag lookup ----------------------------------------
-        area_clause = _code_area(iso_alpha_code=country_code)
-        data = post_overpass(query=_build_query(area_clause), label=country_code)
+        # --- Attempt 1: ISO tag lookup -----------------------------------------------
+        area_clause = _area_clause_by_code(iso_code=area_code)
+        data = post_overpass(query=_build_query(area_clause), label=area_code)
 
-        # --- Attempt 2: osm country relation ID fallback ------------------------------
-        if data is None:
-            rel_id = COUNTRY_OSM_RELATION_ID_MAP.get(country_code)
+        # --- Attempt 2: osm country relation ID fallback (countries only) ------------
+        if data is None and not _is_region_code(area_code):
+            rel_id = COUNTRY_OSM_RELATION_ID_MAP.get(area_code)
             if rel_id is not None:
                 logger.warning(
-                    f"ISO3166-1 lookup for '{country_code}' failed or returned 0 "
+                    f"ISO3166-1 lookup for '{area_code}' failed or returned 0 "
                     f"elements; retrying via OSM relation {rel_id}."
                 )
-                area_clause = _id_area(relation_id=rel_id)
+                area_clause = _area_clause_by_id(relation_id=rel_id)
                 data = post_overpass(query=_build_query(area_clause), label=str(rel_id))
             else:
                 logger.error(
-                    f"ISO3166-1 lookup for '{country_code}' failed or returned 0 "
+                    f"ISO3166-1 lookup for '{area_code}' failed or returned 0 "
                     "elements and no relation ID is registered. Add one to "
                     "COUNTRY_OSM_RELATION_ID_MAP!"
                 )
@@ -147,7 +159,7 @@ class OverpassLocator:
                 if cache_path is not None:
                     _save_cached_overpass(cache_path, data)
 
-            logger.info(f"Built {len(df)} OSM rows for '{country_code}'.")
+            logger.info(f"Built {len(df)} OSM rows for '{area_code}'.")
             return df
 
         # --- Stale cache as last resort -------------------------------------------
@@ -157,13 +169,13 @@ class OverpassLocator:
                 df_cached = _elements_to_df(cached)
                 if len(df_cached) > 0:
                     logger.warning(
-                        f"All Overpass endpoints failed for '{country_code}'. "
+                        f"All Overpass endpoints failed for '{area_code}'. "
                         "Using stale cached OSM data."
                     )
                     return df_cached
 
         logger.error(
-            f"All Overpass endpoints failed for country '{country_code}', "
+            f"All Overpass endpoints failed for '{area_code}', "
             "and no usable cache was found."
         )
         return pd.DataFrame(columns=OSM_COLUMNS)  # empty df
@@ -171,91 +183,138 @@ class OverpassLocator:
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
-    def get_country_df(self, country_code: str) -> pd.DataFrame:
-        """Get all EGEs of one country, loading them only on the first request.
+    def get_area_df(self, area_code: str) -> pd.DataFrame:
+        """Get all EGEs of one area, loading them only on the first request.
 
         Args:
-            country_code (str): ISO 3166-1 alpha-2 country code (case-insensitive).
+            area_code (str): ISO 3166-1 alpha-2 country code or ISO 3166-2 region code
+                (case-insensitive), e.g. "CA" or "CA-AB".
 
         Returns:
-            pd.DataFrame: EGEs in the country (one row per name variant), or an empty
+            pd.DataFrame: EGEs in the area (one row per name variant), or an empty
                 DataFrame if loading failed.
         """
-        country_code = country_code.upper()
-        if country_code not in self._country_dfs:
-            self._country_dfs[country_code] = self._load(country_code)
-        country_df = self._country_dfs[country_code]
-        logger.info(f"OverpassLocator for {country_code}: {len(country_df)} entries")
-        return country_df
+        area_code = area_code.upper()
+        if area_code not in self._area_dfs:
+            self._area_dfs[area_code] = self._load(area_code)
+        area_df = self._area_dfs[area_code]
+        logger.info(f"OverpassLocator for {area_code}: {len(area_df)} entries")
+        return area_df
 
 
 # ---------------------------------------------------------------------------
 # Post query
 # ---------------------------------------------------------------------------
-def post_overpass(query: str, label: str) -> dict | None:
-    """Post a query to each Overpass endpoint in turn, return the first usable answer.
+def active_endpoints() -> list[str]:
+    """Get all active (unbanned) endpoints.
 
-    Moves on to the next endpoint after a network or server error, a runtime error in
-    the remark, or an answer without elements (the last two arrive with HTTP 200). A
-    rejected query (HTTP 400) stops right away, since it would fail everywhere.
+    Returns:
+        list[str]: List of active endpoints.
+    """
+    return [url for url in OVERPASS_URLS if url not in BLOCKED_OVERPASS_URLS]
+
+
+def post_overpass(query: str, label: str) -> dict | None:
+    """Post a query to each active Overpass endpoint in turn, return the first usable answer.
+
+    A rate-limited or busy endpoint (HTTP 429/502/503/504) is retried once. An endpoint
+    banning us (HTTP 403/406, or an "error" with HTTP 200) is skipped for the rest of the run.
+    Any other failure moves on to the next endpoint: A network or server error, a runtime
+    error in the remark, or an answer without elements. A rejected query (HTTP 400) stops
+    right away, since it would fail everywhere.
 
     Args:
         query (str): Overpass QL query.
-        label (str): Label for identification used in log messages (e.g. the country code).
+        label (str): Label for identification used in log messages (e.g. the area code).
 
     Returns:
         dict | None: Parsed Overpass response (with elements), or None if every endpoint
             failed or the query was rejected.
     """
-    for endpoint in OVERPASS_URLS:
+    for endpoint in active_endpoints():
         log_str = f"Overpass endpoint '{endpoint}' request for '{label}'"
-        try:
-            tick = time.perf_counter()
-            response = requests.post(
-                endpoint,
-                data={"data": query},
-                headers=HEADER,
-                timeout=OVERPASS_CLIENT_TIMEOUT,
-            )
-            tock = time.perf_counter()
-            time_str = f"{tock - tick:.2f}s"
+        attempt = 0
 
-            # if query syntax error (400): will fail for all URLs, so quit immediately
-            if response.status_code == 400:
-                logger.error(
-                    f"{log_str} was rejected (HTTP 400): {response.text[:500]}"
+        while True:
+            try:
+                tick = time.perf_counter()
+                response = requests.post(
+                    endpoint,
+                    data={"data": query},
+                    headers=HEADER,
+                    timeout=OVERPASS_CLIENT_TIMEOUT,
                 )
-                return None
+                time_str = f"{time.perf_counter() - tick:.2f}s"
+                status = response.status_code
 
-            response.raise_for_status()
-            data = response.json()
+                if status in RETRY_CODES and attempt < MAX_RETRIES:  # wait, then retry
+                    attempt += 1
+                    logger.warning(
+                        f"{log_str} got HTTP {status} (attempt {attempt}/{MAX_RETRIES}). "
+                        f"Sleeping {RETRY_DELAY}s..."
+                    )
+                    time.sleep(RETRY_DELAY)
+                    continue
 
-            n_elements = len(data.get("elements", []))
-            remark = str(data.get("remark", ""))
-            remark_str = "." if not remark else f" (remark: {remark})."
+                if status == 400:  # query syntax error will fail for all, so quit
+                    logger.error(
+                        f"{log_str} was rejected (HTTP 400): {response.text[:500]}"
+                    )
+                    return None
 
-            # some server issues: code=200 + n_elements=0 + remark="runtime error..." → catch!
-            if "error" in remark.lower():
+                if status in PERMANENT_BLOCK_CODES:  # skip endpoint for the rest
+                    BLOCKED_OVERPASS_URLS.add(endpoint)
+                    logger.error(
+                        f"{log_str} is forbidden (HTTP {status}). Skipping it for the "
+                        "rest of the run."
+                    )
+                    break
+
+                response.raise_for_status()
+                data = response.json()
+
+                # check bans sent with HTTP 200 (e.g. by overpass-api.de)
+                if "error" in data:
+                    BLOCKED_OVERPASS_URLS.add(endpoint)
+                    logger.error(
+                        f"{log_str} answered with an error: '{data['error']}' "
+                        "Skipping it for the rest of the run."
+                    )
+                    break
+
+                n_elements = len(data.get("elements", []))
+                remark = str(data.get("remark", ""))
+                remark_str = "." if not remark else f" (remark: {remark})."
+
+                # check server issues with HTTP 200 (n_elements=0 + remark="runtime error...")
+                if "error" in remark.lower():
+                    logger.warning(
+                        f"{log_str} failed in {time_str}: {remark}. Trying next endpoint..."
+                    )
+                    break
+
+                if n_elements == 0:
+                    logger.warning(
+                        f"{log_str} returned 0 elements in {time_str}{remark_str}"
+                        " Trying next endpoint..."
+                    )
+                    break
+
+                logger.info(
+                    f"{log_str} returned {n_elements} elements in {time_str}{remark_str}"
+                )
+                return data
+
+            except requests.JSONDecodeError:  # HTML page with a server error
+                text = " ".join(re.sub(r"<[^>]+>", " ", response.text).split())
                 logger.warning(
-                    f"{log_str} failed in {time_str}: {remark}. Trying next endpoint..."
+                    f"{log_str} answered without JSON: {text[:300]}. Trying next endpoint..."
                 )
-                continue  # try the next endpoint
+                break
 
-            if n_elements == 0:
-                logger.warning(
-                    f"{log_str} returned 0 elements in {time_str}"
-                    + remark_str
-                    + " Trying next endpoint..."
-                )
-                continue  # try the next endpoint
-
-            logger.info(
-                f"{log_str} returned {n_elements} elements in {time_str}" + remark_str
-            )
-            return data
-
-        except (requests.RequestException, json.JSONDecodeError, ValueError) as e:
-            logger.warning(f"{log_str} failed: {e}")
+            except (requests.RequestException, ValueError) as e:
+                logger.warning(f"{log_str} failed: {e}. Trying next endpoint...")
+                break
 
     return None
 
@@ -305,23 +364,38 @@ def _build_query(area_clause: str) -> str:
     """
 
 
-def _code_area(iso_alpha_code: str) -> str:
-    """OSM area clause defining a country by its ISO 3166-1 alpha-2 code.
+def _is_region_code(iso_code: str) -> bool:
+    """Whether the ISO code is a region's (ISO 3166-2, "CA-AB"), not a country's ("CA").
 
     Args:
-        iso_alpha_code (str): ISO 3166-1 alpha-2 code (uppercase).
+        iso_code (str): The ISO code.
+
+    Returns:
+        bool: True for a region's code.
+    """
+    return "-" in iso_code
+
+
+def _area_clause_by_code(iso_code: str) -> str:
+    """OSM area clause defining a country or region by its ISO code.
+
+    Args:
+        iso_code (str): ISO 3166-1 alpha-2 code of a country (e.g. "CA") or ISO 3166-2
+            code of a region (e.g. "CA-AB"), uppercase.
 
     Returns:
         str: Overpass statement binding `.searchArea`.
     """
+    if _is_region_code(iso_code):
+        return f'area["ISO3166-2"="{iso_code}"]->.searchArea;'
     return (
-        f'(area["ISO3166-1"="{iso_alpha_code}"]["admin_level"="2"];'
-        f'area["ISO3166-1:alpha2"="{iso_alpha_code}"]["admin_level"="2"];)'
+        f'(area["ISO3166-1"="{iso_code}"]["admin_level"="2"];'
+        f'area["ISO3166-1:alpha2"="{iso_code}"]["admin_level"="2"];)'
         f"->.searchArea;"
     )
 
 
-def _id_area(relation_id: int) -> str:
+def _area_clause_by_id(relation_id: int) -> str:
     """OSM area clause defining a boundary (country) directly by OSM relation ID.
 
     Args:

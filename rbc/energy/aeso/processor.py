@@ -20,7 +20,7 @@ SOURCE = "aeso"
 # AESO columns
 META = OPERATOR_METADATA[SOURCE]
 COUNTRY = META["country"]
-REGION = "Alberta"  # AESO's grid (but for Fort Nelson, BC, s. `_get_own_coordinates`)
+REGION = META["region"]  # except for Fort Nelson, BC (s. `_get_own_coordinates`)
 NAME_COL = META["name_col"]  # e.g. 'AFG1 APF Athabasca' (the code, then the name)
 CODE_COL = META["code_col"]  # e.g. 'AFG1'
 MPT_COL = "Date (MPT)"  # Mountain Prevailing Time: the local clock, incl. DST

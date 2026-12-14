@@ -124,7 +124,7 @@ def entsoe_pipeline(entsoe_run: Run, tmp_path: Path) -> EntsoePipeline:
             cast(
                 object,
                 SimpleNamespace(
-                    get_country_df=lambda country_code: pd.DataFrame(
+                    get_area_df=lambda area_code: pd.DataFrame(
                         [
                             {
                                 "Name": "Unrelated OSM Plant",

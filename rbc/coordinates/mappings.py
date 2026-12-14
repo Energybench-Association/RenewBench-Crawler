@@ -34,6 +34,7 @@ class OperatorInfo(TypedDict):
     fuel_sub_col: NotRequired[str]  # extra fueltype information for refinement
     fuel_mapping: NotRequired[dict[str, str]]
     region_col: NotRequired[str]  # region specs for verifying locations
+    region: NotRequired[str]  # region the grid covers, as Natural Earth names it
     pipeline: NotRequired[str]
 
 
@@ -72,6 +73,7 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
     ),
     "aeso": OperatorInfo(
         country="Canada",
+        region="Alberta",
         name_col="Asset Name",
         name_str_style="real",  # once code_col prefix is removed ('AFG1 ...')
         code_col="Asset Short Name",
@@ -122,6 +124,7 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
     ),
     "ieso": OperatorInfo(
         country="Canada",
+        region="Ontario",
         name_col="Generator",
         fuel_col="Fuel Type",
         name_matchable=True,  # its Ontario Energy Map covers only part of the EGEs
