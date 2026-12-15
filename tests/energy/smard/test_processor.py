@@ -209,16 +209,14 @@ def test_stac_fields(
     # a CCGT's steam turbine ('Wärme', mapped per EGE) and gas turbine: gas, summed
     assert (one["fuel_type"], one["generation_capacity"]) == ("gas", 300.0)
     assert one["status"] == "active"
-    assert (one["eic"], one["mastr"], one["facility_name"]) == (
-        "11WD8XXXX0000001",
-        None,  # two MaStR units: none is the EGE's
-        "Kraftwerk Eins",
-    )
+    assert (one["eic"], one["facility_name"]) == ("11WD8XXXX0000001", "Kraftwerk Eins")
+    assert pd.isna(one["mastr"])  # two MaStR units: none is the EGE's
     # pumped storage: storage power instead of generation capacity
     assert two["fuel_type"] == "storage"
     assert (two["storage_power"], pd.isna(two["generation_capacity"])) == (300.0, True)
     assert two["status"] == status
-    assert (two["eic"], two["mastr"]) == ("11WD8XXXX000002X", None)
+    assert two["eic"] == "11WD8XXXX000002X"
+    assert pd.isna(two["mastr"])  # 'BNA...' isn't a MaStR number
     assert three.isna().all()  # an EGE without values
 
 
@@ -250,5 +248,6 @@ def test_own_ids(proc: SmardProcessor) -> None:
     )
     ids = proc._get_own_ids(df)
     assert ids["smard"].tolist() == ["1", "2"]
-    assert ids["eic"].tolist() == ["11WD8XXXX0000001", None]
-    assert ids["mastr"].tolist() == ["SEE000000000001", None]
+    assert ids["eic"].iloc[0] == "11WD8XXXX0000001"
+    assert ids["mastr"].iloc[0] == "SEE000000000001"
+    assert ids["eic"].isna().tolist() == ids["mastr"].isna().tolist() == [False, True]
