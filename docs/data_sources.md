@@ -22,6 +22,7 @@ RenewBench-Crawler package.
 | **New<br>Zealand**       | EAT      | downloader &check;                      | 30 min; per plant        | public            | [Website / Data hosting](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)                                                                                                                                                                                                    |
 | **Japan**                | REI      | downloader &check;                      | hourly; per region       | public            | [Website](https://www.renewable-ei.org/en/activities/statistics/20200619.php), [Dashboard](https://www.renewable-ei.org/en/statistics/electricity/#demand),<br> [Example JSON for 2020](https://www.renewable-ei.org/en/statistics/electricity/data/2020/power-data.json)                                              |
 | **Taiwan**               | Taipower | downloader &check;                      | 10 min; per plant        | public            | [Website](https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_e.html), [JSON](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json),<br> [Example parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)              |
+| **Germany**              | SMARD    | downloader &check;<br>processor &check; | hourly; per unit (≥100 MW) | public            | [Website](https://www.smard.de/en/downloadcenter/download-power-plant-data/), [Unit metadata](https://www.smard.de/app/power_plant_data/power_plant_metadata.json),<br> [Community API docs](https://github.com/bundesAPI/smard-api) |
 
 ### Data Source Details
 
@@ -497,6 +498,126 @@ Energy extension:
       without any shared words in names, use EGE name with largest output (e.g. "Belo Monte"
       for Belo Monte / Pimental).
 - `fuel_type`/`fuel_subtype`: using defined mapping.
+
+</details>
+
+
+<details>
+<summary><b>SMARD (Germany)</b></summary>
+
+**Access**
+- Website: [SMARD power plant data](https://www.smard.de/en/downloadcenter/download-power-plant-data/)
+  (Bundesnetzagentur), shown per unit in the power plant map of "German electricity market"
+- Requirements: public, no authentication needed. No documented API: the downloader reads
+  the JSON files the website's charts load (s. the community docs
+  [bundesAPI/smard-api](https://github.com/bundesAPI/smard-api)):
+  - units: [`power_plant_metadata.json`](https://www.smard.de/app/power_plant_data/power_plant_metadata.json)
+    (plants with their blocks; names are keys of the website's German translations
+    [`lang-de.json`](https://www.smard.de/app/assets/translations/lang-de.json))
+  - series: `https://www.smard.de/app/chart_data/<productionId>/<regionId>/index_hour.json`
+    (weekly chunk starts) and `.../<productionId>_<regionId>_hour_<chunk start>.json`
+- License: [CC BY 4.0](https://www.smard.de/en/datennutzung), crediting
+  "Bundesnetzagentur | SMARD.de" (also stated on the power plant data download page)
+- Rate limit: SMARD refuses connections for a few minutes when asked too fast (seen after
+  about 1000 requests within minutes, limit not documented). The downloader so sends one
+  request per second (`REQUEST_INTERVAL`) and waits out refusals.
+
+**Download & data structure**
+- Spatial resolution: per generating unit of at least 100 MW (212 series listed, 153 with
+  values; 21 of them in Austria and Luxembourg, in German control areas). Only
+  conventional units and pumped storage: no nuclear, wind, solar or run-of-river series.
+- Temporal resolution: hourly. SMARD also serves `quarterhour` series of the same units, but
+  its CSV export labels them "Calculated resolutions" (each hour split into four equal
+  quarters; checked on 2025-01-01) and the hourly ones "Original resolutions", so only
+  the hourly ones are downloaded. Some units have hourly chunks without quarter-hour ones.
+- Available data timespan: 2015-01-05 to now (index from 2014-12-29, without values
+  before; checked on unit 836), published about 5 days late. Months ending less than
+  14 days ago are left for a later run (`PUBLICATION_LAG`), so no month is saved incomplete.
+- Time: chunks start on Mondays 00:00 German time; points are UTC epoch ms of the hour's
+  **start** (the export's "Start date" of the same value, and an hour's value equals its
+  four quarter-hours' sum). On the day the clocks go back, SMARD has no value for the
+  day's last hour (23:00-24:00 local; seen on 2025-10-26 in both the chart data and the
+  CSV export).
+- Files saved as **raw**: 1 `.csv` per local month (`Europe/Berlin`), only hours with a value
+- Columns saved as **raw** (one row per block and hour; names in German, as SMARD's):
+
+  `timestamp` - hour start in UTC-aware ISO 8601 (`YYYY-MM-DDTHH:MM:SS+00:00`)
+
+  `production_id` - SMARD's series ID (shared by the blocks of one series, e.g. a CCGT's gas
+  and steam turbine at Kraftwerk Lichterfelde)
+
+  `block_code` - the block's EIC code (ENTSO-E's ID of the generation unit)
+
+  `block_id` - the block's MaStR unit number (`SEE...`) or Bundesnetzagentur ID (`BNA...`)
+
+  `block_name`, `plant_name`, `unit_name` - block, plant and `<plant> <block>` names
+
+  `plant_code` - the plant's EIC code
+
+  `company` - the operating company
+
+  `region` - the control area (TSO): `50Hertz`, `Amprion`, `TenneT`, `TransnetBW`
+
+  `state`, `country` - federal state (or Austrian/Luxembourg region) and country
+
+  `lat`, `lon` - the plant's coordinates (WGS 84)
+
+  `fuel` - energy carrier (e.g. `Braunkohle`, `Erdgas`, `Pumpspeicher`, `Wärme`)
+
+  `capacity` - the block's capacity in MW
+
+  `status` - the block's current status (e.g. `In Betrieb`, `Netzreserve aufgrund § 13b EnWG`)
+
+  `commissioning` - year of commissioning
+
+  `chp` - combined heat and power (`Ja`/`Nein`)
+
+  `value` - generation in MWh per hour (= the hour's average in MW; the CSV export labels it
+  MW). Pumped storage reports its generation only (no negative values).
+
+**Processing** (`python -m scripts.energy.smard_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Coordinates: SMARD's own plant coordinates (`lat`, `lon` of the raw files), so no
+  [coordinate finding](coordinate_finding.md) runs.
+- Mappings ([`rbc/energy/smard/mappings.py`](../rbc/energy/smard/mappings.py)):
+  - fuel: `fuel` to `FUELS_TO_STAC`. `Wärme` (heat: steam turbines driven by another
+    unit's exhaust heat) names no fuel, so it is mapped per EGE (`FUELS_PER_EGE_TO_STAC`,
+    as CEN's cogeneration); the four with values or a CCGT name are gas turbines'
+    steam turbines (`gas`). `Sonstige Energieträger (nicht erneuerbar)` = `'unknown'`.
+    Pumped storage = `'storage'`.
+  - status: `status` by pattern to `STATUS_PATTERNS_TO_STAC`.
+
+  A fuel or status without a mapping stops processing, to be classified first.
+
+Columns:
+- IDs: `smard-<production_id>`. Blocks of one series are one EGE (their values must agree).
+- Values: `value` as reported (MWh per hour = MW). Missing values stay missing.
+- Time: SMARD's UTC hour starts, unchanged.
+
+**STAC**
+
+General:
+- `license`: `'CC-BY-4.0'` (SPDX), linking the license and SMARD's
+  [notice](https://www.smard.de/en/datennutzung).
+- `processing:lineage`: the changes made to SMARD's data as required per CC BY.
+
+Energy extension:
+- `entity_ids`: `production_id` (`smard`), the block's EIC code (`eic`) and MaStR unit number
+  (`mastr`), each where the EGE's blocks have exactly one. 151 of the 152 EIC codes with
+  values are in ENTSO-E's W-code list (checked 2026-12-15), the IDs ENTSO-E's per-unit data
+  uses (s. ENTSO-e above), so these units likely overlap with its German units.
+- `entity_type`: `'unit'` (a power plant's generating unit), with `facility_name` = `plant_name`.
+- `measurement_type`: `'net_output'`. SMARD doesn't state net or gross, but receives its data
+  from ENTSO-E, whose per-unit data (16.1.A) is net output (s. ENTSO-e above).
+- `status`: `In Betrieb` = `'active'`, `endgültig stillgelegt ...` = `'decommissioned'`.
+  Units in grid or capacity reserve (`Netzreserve ...`, `Kapazitätsreserve ...`) or
+  temporarily closed (`vorläufig stillgelegt ...`) run only on the TSOs' request: they are
+  `'active'` if they generated (> 0 MW) in the 12 months up to the latest processed month,
+  else `'inactive'`.
+- `fuel_type`/`fuel_subtype`: using defined mapping (`Braunkohle` = coal/lignite).
+- `generation_capacity`: the sum of its blocks' `capacity`; `storage_power` instead for
+  pumped storage.
 
 </details>
 
