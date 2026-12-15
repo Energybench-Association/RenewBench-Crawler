@@ -25,7 +25,6 @@ from rbc.coordinates.load import Run, load_runs
 from rbc.coordinates.map import build_map
 from rbc.coordinates.mappings import (
     OFFICIAL_LOCATOR,
-    OPERATOR_METADATA,
     SYSOP_CODE_COL,
     SYSOP_NAME_COL,
     SYSOP_REGION_COL,
@@ -34,6 +33,7 @@ from rbc.coordinates.orchestrator import find_coordinates
 from rbc.coordinates.pipelines import SharedResources, build_shared_resources
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.utils.values import normalize_name
+from rbc.energy.utils.mappings import LAYOUT_COLUMNS, OperatorInfo
 from rbc.energy.utils.stac.entity import EntityTypeDefiner, entity_ids
 from rbc.energy.utils.stac.geometry import geometries
 from rbc.energy.utils.stac.measurement import MeasurementTypeDefiner
@@ -104,10 +104,12 @@ class EnergyProcessor(ABC):
     Attributes:
         DATASET (DatasetInfo): What the operator's Collections say about the dataset.
         TZ (str): The IANA time zone the raw files' periods are local to.
-        COLUMNS (dict[str, str]): Map of raw columns → the shared layout's, renamed on
-            loading (e.g. "gen_real_mw" → "value").
-        EGE_COLUMNS (list[str]): Each EGE's own columns (after renaming) kept from the raw
-            files for STAC (e.g. "fuel_type"). The latest values win.
+        OPERATOR_INFO (OperatorInfo): The operator's raw data columns and details, shared
+            with coordinate finding (s. `<sysop>/mappings.py`). Requires "time_col" and
+            "value_col".
+        EXTRA_EGE_COLUMNS (list[str], Optional): The operator's own raw columns with one
+            value per EGE (not per timestamp) that `_get_stac_fields` reads, besides the
+            ones every operator keeps (s. `ege_sysop_columns`), e.g. ONS's "ceg".
         STAC_DEFAULTS (dict[str, str], Optional): Map of STAC field → its default value, e.g.
             e.g. {"status": "active"}. Used when field not defined by `_get_stac_fields`.
         input_dir (Path): The directory containing subfolders of raw csv files.
@@ -118,7 +120,14 @@ class EnergyProcessor(ABC):
         publish_cfg (PublishConfig): Where the data is published.
         publish (bool): Whether to publish the release, or only write it locally.
         periods (list[str] | None): Years or months of raw data to process (None: all).
-        meta (OperatorInfo): The operator's metadata (s. OPERATOR_METADATA).
+        country (str): The operator's country (s. OPERATOR_INFO).
+        region (str | None): The operator's region, None if it covers its whole country.
+        name_col (str): The raw column of the EGEs' names.
+        code_col (str | None): The raw column of the EGEs' codes, None without one.
+        column_mapping (dict[str, str]): Map of the operator's raw columns → the shared
+            layout's (s. LAYOUT_COLUMNS), renamed on loading (e.g. "Volume" → "value").
+        ege_sysop_columns (list[str]): Each EGE's columns kept from the raw files for STAC:
+            `name_col`, EXTRA_EGE_COLUMNS and the layout's besides ZARR_COLS.
         shared (SharedResources | None): Coordinate finding's resources, None without it.
         region_reg (RegionRegistry | None): Natural Earth region lookup (from `shared`),
             None without coordinate finding.
@@ -129,8 +138,8 @@ class EnergyProcessor(ABC):
 
     DATASET: ClassVar[DatasetInfo]
     TZ: ClassVar[str]
-    COLUMNS: ClassVar[dict[str, str]]
-    EGE_COLUMNS: ClassVar[list[str]]
+    OPERATOR_INFO: ClassVar[OperatorInfo]
+    EXTRA_EGE_COLUMNS: ClassVar[list[str]] = []
     STAC_DEFAULTS: ClassVar[dict[str, str]] = {}
 
     def __init__(
@@ -158,15 +167,20 @@ class EnergyProcessor(ABC):
                 process, e.g. ["2024", "2025-03"]. Defaults to None, i.e. all raw files.
 
         Raises:
-            TypeError: If the subclass doesn't set all class attributes.
+            TypeError: If the subclass doesn't set all class attributes, or OPERATOR_INFO
+                lacks "time_col" or "value_col".
             ValueError: If a STAC default is for a field without a vocabulary, or a value
                 the field doesn't allow (s. DEFAULTABLE_FIELDS).
             ValueError: If publishing while a URL is still the config's placeholder (s.
                 `PublishConfig.check_publishable`).
         """
-        required = ("DATASET", "TZ", "COLUMNS", "EGE_COLUMNS")
+        required = ("DATASET", "TZ", "OPERATOR_INFO")
         if missing := [a for a in required if not hasattr(self, a)]:
             raise TypeError(f"{type(self).__name__} doesn't set {missing}.")
+        if missing := [
+            r for r in ("time_col", "value_col") if r not in self.OPERATOR_INFO
+        ]:
+            raise TypeError(f"{type(self).__name__}'s OPERATOR_INFO lacks {missing}.")
 
         for field, value in self.STAC_DEFAULTS.items():
             if value not in DEFAULTABLE_FIELDS.get(field, ()):
@@ -184,10 +198,22 @@ class EnergyProcessor(ABC):
             publish_cfg.check_publishable()
 
         # Sysop-specific metadata required for performing processing
-        self.meta = OPERATOR_METADATA[self.DATASET.sysop]
-        self.name_col = self.meta["name_col"]
-        self.code_col = self.meta.get("code_col")
-        self.run_coordinate_finding_pipeline = self.meta["name_matchable"]
+        self.country = self.OPERATOR_INFO["country"]
+        self.region = self.OPERATOR_INFO.get("region")
+        self.name_col = self.OPERATOR_INFO["name_col"]
+        self.code_col = self.OPERATOR_INFO.get("code_col")
+        self.run_coordinate_finding_pipeline = self.OPERATOR_INFO["name_matchable"]
+
+        self.column_mapping = {
+            self.OPERATOR_INFO[role]: col
+            for role, col in LAYOUT_COLUMNS.items()
+            if role in self.OPERATOR_INFO
+        }
+        self.ege_sysop_columns = [
+            self.name_col,
+            *self.EXTRA_EGE_COLUMNS,
+            *(col for col in self.column_mapping.values() if col not in ZARR_COLS),
+        ]
 
         # Resources for coordinate finding - prep for pipeline and use of official sysop data
         self.shared: SharedResources | None = None
@@ -244,7 +270,7 @@ class EnergyProcessor(ABC):
            a) use sysop's own coords/data (`_get_own_coordinates`), then
            b) coordinate finding pipeline for rest (if the operator is `name_matchable`).
         2. Generation data: one raw file at a time
-           a) load, rename cols to the shared layout (COLUMNS), clean (`_clean_file`),
+           a) load, rename to the shared layout (`column_mapping`), clean (`_clean_file`),
            b) bring into Zarr layout (`_prepare_for_zarr`), check (`_check_zarr_rows`),
            c) write to the release's Icechunk repository.
         3. STAC:
@@ -261,16 +287,20 @@ class EnergyProcessor(ABC):
             pd.DataFrame: The run's EGEs with their coordinates (one row per EGE).
 
         Raises:
+            NotImplementedError: If the operator doesn't use coordinate finding.
             ValueError: If coordinate finding returns no EGEs for the run.
         """
         # Step 1: find coordinates and store info in a dataframe (one row per EGE)
-        df_ege_locators = self._get_own_coordinates(run.df)  # HOOK!
-        if self.run_coordinate_finding_pipeline:
-            df_ege_locators = find_coordinates(
-                replace(run, df=df_ege_locators),
-                shared=self.shared,
-                output_dir=self.coordinates_dir,
-            )
+        df_ege_run = self._get_own_coordinates(run.df)  # HOOK!
+        if not self.run_coordinate_finding_pipeline:
+            # todo: logic for sysops without any kind of coordinate finding (e.g. AEMO)
+            raise NotImplementedError(f"{type(self).__name__} no coordinate finding.")
+
+        df_ege_locators = find_coordinates(
+            replace(run, df=df_ege_run),
+            shared=self.shared,
+            output_dir=self.coordinates_dir,
+        )
 
         if df_ege_locators is None or len(df_ege_locators) == 0:
             raise ValueError(f"Coordinate finding returned no EGEs for {run.name}.")
@@ -280,7 +310,7 @@ class EnergyProcessor(ABC):
                 codes=df_ege_locators[SYSOP_CODE_COL],
                 names=df_ege_locators[SYSOP_NAME_COL],
             )
-        )  # without coordinate finding, this is simply run.df
+        )
 
         # Step 2: get raw EG data and build Icechunk repo for release
         step, tres_iso = get_resolution(run.name)  # the raw data dir's, e.g. "1h"
@@ -317,7 +347,7 @@ class EnergyProcessor(ABC):
             period = path.stem
             try:
                 # Build dataframe of energy generation values
-                df_eg = load_df_from_file(path).rename(columns=self.COLUMNS)
+                df_eg = load_df_from_file(path).rename(columns=self.column_mapping)
                 df_eg["id"] = self._get_global_ids(
                     codes=df_eg[self.code_col] if self.code_col else None,
                     names=df_eg[self.name_col],
@@ -327,7 +357,7 @@ class EnergyProcessor(ABC):
                     review.setdefault(name, []).append(rows)
 
                 # Collect EGEs' info from df_eg (distinct values only, latest last) - for STAC
-                df_ege_sysop_file = df_eg[["id", *self.EGE_COLUMNS]]
+                df_ege_sysop_file = df_eg[["id", *self.ege_sysop_columns]]
                 df_ege_sysop = pd.concat([df_ege_sysop, df_ege_sysop_file])
                 df_ege_sysop = df_ege_sysop.drop_duplicates(keep="last")
 
@@ -391,19 +421,20 @@ class EnergyProcessor(ABC):
     # ------------------------------------------------------------------
     # HOOKS (operator-specific)
     # ------------------------------------------------------------------
-    def _get_own_coordinates(self, df_ege_sysop: pd.DataFrame) -> pd.DataFrame:
+    def _get_own_coordinates(self, df_ege_run: pd.DataFrame) -> pd.DataFrame:
         """Add the operator's own coordinates to its EGE rows (e.g. from a registry).
 
         Without coordinate finding (not `name_matchable`), the result must have
         its layout: one row per EGE, with the 'sysop.*' columns, "lat" and "lon".
 
         Args:
-            df_ege_sysop (pd.DataFrame): The distinct EGE rows of a run (s. `Run.df`).
+            df_ege_run (pd.DataFrame): The run's distinct EGE rows, coordinate finding's
+                columns in raw names (s. `Run.df`).
 
         Returns:
             pd.DataFrame: The rows with the operator's coordinates; unchanged by default.
         """
-        return df_ege_sysop
+        return df_ege_run
 
     def _clean_file(
         self, df_eg: pd.DataFrame, period: str
@@ -500,7 +531,7 @@ class EnergyProcessor(ABC):
 
         # define geometry
         df_stac["geometry"] = geometries(
-            df_stac, country=self.meta["country"], region_reg=self.region_reg
+            df_stac, country=self.country, region_reg=self.region_reg
         )
         return df_stac
 
@@ -518,7 +549,7 @@ class EnergyProcessor(ABC):
             df_ege_locators (pd.DataFrame): Dataframe with EGE info from coordinate finding,
                 once per "id" with "entity_name".
             df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files,
-                (s. EGE_COLUMNS).
+                (s. `ege_sysop_columns`).
             active_periods (pd.Series): The periods each EGE reports values in, by its ID.
             totals (pd.Series): Each EGE's total generation, by its ID.
 
@@ -584,7 +615,7 @@ class EnergyProcessor(ABC):
         return keys.map(lookup)
 
     def _add_official_loc_columns(
-        self, df_ege_sysop: pd.DataFrame, code_col: str, cols: list[str]
+        self, df_ege_run: pd.DataFrame, cols: list[str]
     ) -> pd.DataFrame:
         """Join the sysop's official locator columns to the EGE rows by ID as 'official.<col>'.
 
@@ -594,9 +625,8 @@ class EnergyProcessor(ABC):
         (e.g. 28 = 28.0 = '28' or 'AFG1 ' = 'AFG1').
 
         Args:
-            df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files,
-                with IDs in the given `code_col`.
-            code_col (str): Name of the column holding the ID (e.g. 'Asset Short Name').
+            df_ege_run (pd.DataFrame): The run's distinct EGE rows (s. `Run.df`), with IDs in
+                `code_col`.
             cols (list[str]): The list of locator columns to join (from child `df_official`).
 
         Returns:
@@ -620,11 +650,11 @@ class EnergyProcessor(ABC):
         df_loc_key = self._codes_as_text(df_loc[f"{OFFICIAL_LOCATOR}.id"]).str.strip()
         df_loc = df_loc.assign(_key=df_loc_key).dropna(subset="_key")
 
-        df_ege_sysop_key = self._codes_as_text(df_ege_sysop[code_col]).str.strip()
-        df_ege_sysop = df_ege_sysop.assign(_key=df_ege_sysop_key)
+        df_ege_run_key = self._codes_as_text(df_ege_run[self.code_col]).str.strip()
+        df_ege_run = df_ege_run.assign(_key=df_ege_run_key)
 
         # "left"-join Dataframes, so that EGEs not in the locator keep empty values
-        return df_ege_sysop.merge(df_loc, on="_key", how="left").drop(columns="_key")
+        return df_ege_run.merge(df_loc, on="_key", how="left").drop(columns="_key")
 
     @staticmethod
     def _codes_as_text(codes: pd.Series) -> pd.Series:

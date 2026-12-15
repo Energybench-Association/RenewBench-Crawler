@@ -19,17 +19,14 @@ from rbc.coordinates.mappings import SYSOP_NAME_COL
 from rbc.coordinates.pipelines import SharedResources
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.energy.cen import processor
-from rbc.energy.cen.processor import (
-    CODE_COL,
-    CONFIG_COL,
-    LOCATION_DATA_RENAMES,
-    NAME_COL,
-    CenProcessor,
-)
+from rbc.energy.cen.mappings import CONFIG_COL, OPERATOR_INFO
+from rbc.energy.cen.processor import LOCATION_DATA_COLUMNS, CenProcessor
 from rbc.energy.utils import processing
 from rbc.energy.utils.temporal import get_period_bounds
 from rbc.utils.errors import DataStructureError, MissingDataError
 
+NAME_COL = OPERATOR_INFO["name_col"]
+CODE_COL = OPERATOR_INFO["code_col"]
 RELEASE = "v0.1.0"
 PUBLISH_CFG = PublishConfig(
     route="s3",
@@ -306,7 +303,7 @@ def test_location_data_columns_renamed(make_processor: Callable) -> None:
         make_processor (Callable): Factory for processors.
     """
     proc = make_processor()
-    assert set(LOCATION_DATA_RENAMES.values()) <= set(proc.df_official.columns)
+    assert set(LOCATION_DATA_COLUMNS.values()) <= set(proc.df_official.columns)
 
 
 # ----------------------------------
@@ -890,7 +887,7 @@ def _day(day: str, hours: list[tuple[str, int]]) -> pd.DataFrame:
             "id": "cen_x",
             "id_opreal": 1,
             "timestamp": [f"{day} {t}:00" for t, _ in hours],
-            "hour": [h for _, h in hours],
+            "hora": [h for _, h in hours],
             "value": 1.0,
             "fuel_subtype": "Carbón",
         }
@@ -973,13 +970,13 @@ def test_spring_forward_placeholder_is_kept_out_and_returned(
         make_processor (Callable): Factory for processors.
     """
     df = _day("2023-09-03", _clock("2023-09-03", list(range(1, 25))))
-    df.loc[df["hour"] == 1, "value"] = 0.0
+    df.loc[df["hora"] == 1, "value"] = 0.0
     out, review = make_processor()._prepare_for_zarr(df, "2023-09-03")
     placeholders = review["skipped_hour_placeholders"]
 
     assert out["timestamp"].nunique() == 23
     assert out["timestamp"].min() == pd.Timestamp("2023-09-03 04:00", tz="UTC")
-    assert placeholders["hour"].tolist() == [1]
+    assert placeholders["hora"].tolist() == [1]
 
 
 @pytest.mark.parametrize(
@@ -1026,7 +1023,7 @@ def test_repeated_hours_keep_the_first_rows(make_processor: Callable) -> None:
 
     out, kept_out = make_processor()._clean_file(df, day)
 
-    assert out["hour"].tolist() == [1, 2, 3]
+    assert out["hora"].tolist() == [1, 2, 3]
     assert (out["operator"] == "GEN SA").all()
     assert kept_out["repeated_rows"]["operator"].tolist() == ["GEN SPA", "GEN SPA"]
     assert kept_out["disputed_hours"].empty
@@ -1066,7 +1063,7 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
 
     out, kept_out = make_processor()._clean_file(df, day)
 
-    assert sorted(zip(out["id"], out["id_opreal"], out["hour"])) == [
+    assert sorted(zip(out["id"], out["id_opreal"], out["hora"])) == [
         ("cen_x", 1, 1),
         ("cen_x", 2, 1),
         ("cen_y", 3, 1),
@@ -1074,7 +1071,7 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
     ]
     # the hour's copies of both configurations, the disagreeing repeat included
     disputed = kept_out["disputed_hours"]
-    assert sorted(zip(disputed["id_opreal"], disputed["hour"])) == [
+    assert sorted(zip(disputed["id_opreal"], disputed["hora"])) == [
         (1, 2),
         (1, 2),
         (2, 2),

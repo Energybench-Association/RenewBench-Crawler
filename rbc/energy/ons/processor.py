@@ -7,9 +7,11 @@ from loguru import logger
 
 from rbc.config.schema import PublishConfig
 from rbc.energy.ons.mappings import (
+    CEG_COL,
     ENTITY_TYPES_TO_STAC,
     FUELS_TO_STAC,
     MEASUREMENT_TYPES_TO_STAC,
+    MODE_COL,
     OPERATOR_INFO,
 )
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
@@ -21,20 +23,7 @@ from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
 SOURCE = "ons"
-
-# ONS columns
-CODE_COL = OPERATOR_INFO["code_col"]
-MODE_COL = "cod_modalidadeoperacao"  # Operation mode, e.g. TIPO I, Conjunto de Usinas
-CEG_COL = "ceg"  # ANEEL's plant code, e.g. 'UHE.PH.AM.000190-2.01' ('-'/'ND' if none)
 CEG_PATTERN = r"[A-Z]{3}\.[A-Z]{2}\.[A-Z]{2}\.\d{6}-\d\.\d{2}"
-
-# Map: ONS's raw columns → the shared layout's (s. docs/data_sources.md, renamed on loading)
-ONS_COLUMNS = {
-    "din_instante": "timestamp",
-    "val_geracao": "value",
-    "nom_tipousina": "fuel_type",
-    "nom_tipocombustivel": "fuel_subtype",
-}
 
 # STAC Collection details for ONS, its license and our processing
 ONS_DATA_URL = "https://dados.ons.org.br/dataset/geracao-usina-2"
@@ -108,8 +97,8 @@ class OnsProcessor(EnergyProcessor):
 
     DATASET = ONS_DATASET
     TZ = "America/Sao_Paulo"  # Brazil time (ONS reports local clock w DST until 2019)
-    COLUMNS = ONS_COLUMNS
-    EGE_COLUMNS = [CODE_COL, CEG_COL, MODE_COL, "fuel_type", "fuel_subtype"]
+    OPERATOR_INFO = OPERATOR_INFO
+    EXTRA_EGE_COLUMNS = [CEG_COL, MODE_COL]
     STAC_DEFAULTS = {  # s. docs/data_sources.md)
         "entity_type": "facility"
     }

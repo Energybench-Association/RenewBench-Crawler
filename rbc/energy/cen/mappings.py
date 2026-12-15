@@ -92,6 +92,7 @@ for key, value in EGE_NAME_BASE_TRANSLATIONS.items():
 # ---------------------------------------------------------------------------
 # CEN's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
 OPERATOR_INFO = OperatorInfo(
+    name_matchable=True,
     country="Chile",
     name_col="central",
     name_str_style="real",
@@ -100,7 +101,16 @@ OPERATOR_INFO = OperatorInfo(
     fuel_sub_col="subtipo_tecnologia",
     fuel_mapping=FUELTYPE_MAPPING,
     code_col="id_central",
-    name_matchable=True,
+    time_col="fecha_hora",
+    value_col="gen_real_mw",
+    capacity_col="potencia_maxima",
+    operator_col="propietario",
+)
+
+# CEN's other raw columns (processing only)
+CONFIG_COL = "id_opreal"  # a CEN EGE's ('central') operating configuration
+HOUR_COL = (
+    "hora"  # the local clock's hour (1-24, 25 after DST ends; s. `_hours_to_utc`)
 )
 
 

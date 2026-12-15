@@ -9,6 +9,7 @@ import pytest
 from loguru import logger
 
 from rbc.coordinates.load import Run
+from rbc.energy.aemo.mappings import OPERATOR_INFO as AEMO_OPERATOR_INFO
 from rbc.energy.utils.processing import (
     STAC_COLS,
     SYSOP_CODE_COL,
@@ -26,10 +27,10 @@ START = pd.Timestamp("2024-01-01 03:00", tz="UTC")  # a local midnight, e.g. UTC
 class MockProcessor(EnergyProcessor):
     """A dummy child class to test EnergyProcessor logic directly."""
 
-    DATASET = MagicMock(sysop="aemo")  # not name_matchable: no coordinate finding
+    DATASET = MagicMock(sysop="aemo")
     TZ = "America/Sao_Paulo"
-    COLUMNS = {}
-    EGE_COLUMNS = []
+    OPERATOR_INFO = AEMO_OPERATOR_INFO
+    EXTRA_EGE_COLUMNS = ["unit_status_id"]
 
     def _prepare_for_zarr(
         self, df_eg: pd.DataFrame, period: str
@@ -121,20 +122,27 @@ def get_global_ids(codes: list, names: list | None = None) -> pd.Series:
 class TestEnergyProcessorInit:
     """Tests for EnergyProcessor initialization and setup."""
 
-    def test_initialization_without_coordinate_finding(self, init_args: dict) -> None:
-        """Happy path: without coordinate finding, expensive resources aren't built.
+    def test_initialization_columns_from_operator_info(
+        self, processor: MockProcessor
+    ) -> None:
+        """Happy path: the operator's column roles give the renames and per-EGE columns.
 
         Args:
-            init_args (dict): Arguments used to initialize an EnergyProcessor instance.
+            processor (MockProcessor): Instance of the MockProcessor class.
         """
-        with patch("rbc.energy.utils.processing.build_shared_resources") as mock_build:
-            processor = MockProcessor(**init_args)
+        assert (processor.country, processor.region) == ("Australia", None)
+        assert processor.column_mapping == {
+            "timestamp": "timestamp",
+            "value": "value",
+            "unit_fueltech_id": "fuel_type",
+        }
+        assert processor.ege_sysop_columns == [
+            "unit_code",
+            "unit_status_id",
+            "fuel_type",
+        ]
 
-        mock_build.assert_not_called()
-        assert processor.shared is None
-        assert processor.region_reg is None
-
-    @pytest.mark.parametrize("attribute", ["DATASET", "TZ", "COLUMNS", "EGE_COLUMNS"])
+    @pytest.mark.parametrize("attribute", ["DATASET", "TZ", "OPERATOR_INFO"])
     def test_initialization_missing_class_attribute(
         self, init_args: dict, attribute: str, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -149,6 +157,21 @@ class TestEnergyProcessorInit:
 
         with pytest.raises(TypeError, match=attribute):
             MockProcessor(**init_args)
+
+    @pytest.mark.parametrize("role", ["time_col", "value_col"])
+    def test_initialization_missing_column_role(
+        self, init_args: dict, role: str
+    ) -> None:
+        """Failure path: an OPERATOR_INFO without a time or value column fails to build.
+
+        Args:
+            init_args (dict): Arguments used to initialize an EnergyProcessor instance.
+            role (str): The column role OPERATOR_INFO lacks.
+        """
+        info = {k: v for k, v in MockProcessor.OPERATOR_INFO.items() if k != role}
+        with patch.object(MockProcessor, "OPERATOR_INFO", info):
+            with pytest.raises(TypeError, match=role):
+                MockProcessor(**init_args)
 
     @pytest.mark.parametrize(
         "defaults",
@@ -299,9 +322,10 @@ class TestEnergyProcessorOfficialLocator:
         processor.df_official = pd.DataFrame(
             {"id": [28, 29, "AFG1"], "name": ["A", "B", "C"]}
         )
+        processor.code_col = "code"
         df = pd.DataFrame({"code": [28.0, "29", "AFG1 ", None]})
 
-        out = processor._add_official_loc_columns(df, "code", ["name"])
+        out = processor._add_official_loc_columns(df, ["name"])
 
         assert out["official.name"].tolist()[:3] == ["A", "B", "C"]
         assert pd.isna(out.loc[3, "official.name"])  # no ID=no match, not missing one's
@@ -316,9 +340,7 @@ class TestEnergyProcessorOfficialLocator:
             processor (MockProcessor): Instance of the MockProcessor class.
         """
         with pytest.raises(TypeError, match="no official locator"):
-            processor._add_official_loc_columns(
-                pd.DataFrame({"code": ["1"]}), "code", []
-            )
+            processor._add_official_loc_columns(pd.DataFrame({"code": ["1"]}), [])
 
 
 # ----------------------------------

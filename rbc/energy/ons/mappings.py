@@ -98,6 +98,7 @@ for key, value in EGE_NAME_BASE_TRANSLATIONS.items():
 # ---------------------------------------------------------------------------
 # ONS's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
 OPERATOR_INFO = OperatorInfo(
+    name_matchable=True,
     country="Brazil",
     name_col="nom_usina",
     name_str_style="real",
@@ -107,8 +108,13 @@ OPERATOR_INFO = OperatorInfo(
     fuel_sub_col="nom_tipocombustivel",
     fuel_mapping=FUELTYPE_MAPPING,
     region_col="nom_estado",
-    name_matchable=True,
+    time_col="din_instante",
+    value_col="val_geracao",
 )
+
+# ONS's other raw columns (processing only)
+MODE_COL = "cod_modalidadeoperacao"  # Operation mode, e.g. TIPO I, Conjunto de Usinas
+CEG_COL = "ceg"  # ANEEL's plant code, e.g. 'UHE.PH.AM.000190-2.01' ('-'/'ND' if none)
 
 
 # ---------------------------------------------------------------------------

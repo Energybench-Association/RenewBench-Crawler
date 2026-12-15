@@ -14,8 +14,10 @@ from rbc.coordinates.mappings import (
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
 from rbc.energy.cen.locator import CenLocator
 from rbc.energy.cen.mappings import (
+    CONFIG_COL,
     FUELS_PER_EGE_TO_STAC,
     FUELS_TO_STAC,
+    HOUR_COL,
     OPERATOR_INFO,
     STATUSES_TO_STAC,
 )
@@ -28,25 +30,8 @@ from rbc.utils.errors import DataStructureError
 
 SOURCE = "cen"
 
-# CEN columns
-COUNTRY = OPERATOR_INFO["country"]
-NAME_COL = OPERATOR_INFO["name_col"]
-CODE_COL = OPERATOR_INFO["code_col"]
-CONFIG_COL = "id_opreal"  # a CEN EGE's ('central') operating configuration
-
-# Map: CEN's raw columns → the shared layout's (s. docs/data_sources.md, renamed on loading)
-CEN_COLUMNS = {
-    "hora": "hour",
-    "fecha_hora": "timestamp",
-    "gen_real_mw": "value",
-    "propietario": "operator",
-    "potencia_maxima": "generation_capacity",
-    "tipo_tecnologia": "fuel_type",
-    "subtipo_tecnologia": "fuel_subtype",
-}
-
 # Map: relevant location data columns for STAC (API names) → neutral names for processor
-LOCATION_DATA_RENAMES = {
+LOCATION_DATA_COLUMNS = {
     "id_central": "id",
     "central": "name",
     "estado": "status",
@@ -119,22 +104,15 @@ class CenProcessor(EnergyProcessor):
 
     Attributes:
         df_official (pd.DataFrame): CEN's location data (s. `CenLocator`), its columns
-            renamed (s. LOCATION_DATA_RENAMES).
+            renamed (s. LOCATION_DATA_COLUMNS).
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
         status_def (StatusDefiner): Definer for status energy STAC values.
     """
 
     DATASET = CEN_DATASET
     TZ = "America/Santiago"  # Chile's time zone (CEN reports local time w DST changes)
-    COLUMNS = CEN_COLUMNS
-    EGE_COLUMNS = [
-        CODE_COL,
-        CONFIG_COL,
-        "operator",
-        "generation_capacity",
-        "fuel_type",
-        "fuel_subtype",
-    ]
+    OPERATOR_INFO = OPERATOR_INFO
+    EXTRA_EGE_COLUMNS = [CONFIG_COL]
     STAC_DEFAULTS = {  # s. docs/data_sources.md)
         "entity_type": "facility",  # "central" EGEs, not "llave_opreal" configurations
         "measurement_type": "gross_output",
@@ -179,7 +157,7 @@ class CenProcessor(EnergyProcessor):
         cen_loc = CenLocator(
             token=token, cache_dir=Path(self.resources_dir, "cen_endpoint")
         )
-        self.df_official = cen_loc.df.rename(columns=LOCATION_DATA_RENAMES)
+        self.df_official = cen_loc.df.rename(columns=LOCATION_DATA_COLUMNS)
 
         # STAC fields for CEN (s. cen/mappings.py)
         self.fuel_def = FuelTypeDefiner(FUELS_TO_STAC, FUELS_PER_EGE_TO_STAC)
@@ -188,7 +166,7 @@ class CenProcessor(EnergyProcessor):
     # ------------------------------------------------------------------
     # HOOKS (s. EnergyProcessor)
     # ------------------------------------------------------------------
-    def _get_own_coordinates(self, df_ege_sysop: pd.DataFrame) -> pd.DataFrame:
+    def _get_own_coordinates(self, df_ege_run: pd.DataFrame) -> pd.DataFrame:
         """Add the coordinates from CEN's own location data to the distinct EGE rows.
 
         Coordinate finding includes the following steps (plus logging):
@@ -206,26 +184,26 @@ class CenProcessor(EnergyProcessor):
         EGEs without official coordinates keep empty ones, for the pipeline to fill.
 
         Args:
-            df_ege_sysop (pd.DataFrame): The distinct EGE rows of a run (s. `Run.df`).
+            df_ege_run (pd.DataFrame): The run's distinct EGE rows, coordinate finding's
+                columns in raw names (s. `Run.df`).
 
         Returns:
-            df_ege_locators (pd.DataFrame): The EGE rows, with the 'official.*' columns added.
+            df_ege_run (pd.DataFrame): The EGE rows, with the 'official.*' columns added.
         """
         # 1. look up all EGE IDs in CEN's location data (incl. name for 3., status)
-        df_ege_locators = self._add_official_loc_columns(
-            df_ege_sysop,
-            code_col=CODE_COL,
+        df_ege_run = self._add_official_loc_columns(
+            df_ege_run,
             cols=["name", "lat", "lon", "region", "status"],
         )
-        df_ege_locators[f"{OFFICIAL_LOCATOR}.match_method"] = (
-            df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"]
+        df_ege_run[f"{OFFICIAL_LOCATOR}.match_method"] = (
+            df_ege_run[f"{OFFICIAL_LOCATOR}.lat"]
             .notna()
             .map({True: f"{OFFICIAL_LOCATOR}_id_exact"})
         )
 
         # 2. overview of which EGEs were found
-        codes = pd.to_numeric(df_ege_locators[CODE_COL], errors="coerce")
-        found = df_ege_locators[f"{OFFICIAL_LOCATOR}.id"].notna()
+        codes = pd.to_numeric(df_ege_run[self.code_col], errors="coerce")
+        found = df_ege_run[f"{OFFICIAL_LOCATOR}.id"].notna()
         # by ID, as one may have several names
         if not_found := sorted(
             codes[codes.notna() & ~found].astype(int).unique().tolist()
@@ -233,20 +211,22 @@ class CenProcessor(EnergyProcessor):
             logger.warning(
                 f"{len(not_found)} EGE IDs not in CEN location data: {not_found}"
             )
-        if codeless := int(df_ege_locators.loc[codes.isna(), NAME_COL].nunique()):
-            logger.info(f"{codeless} EGEs have no numeric '{CODE_COL}' to look up.")
+        if codeless := int(df_ege_run.loc[codes.isna(), self.name_col].nunique()):
+            logger.info(
+                f"{codeless} EGEs have no numeric '{self.code_col}' to look up."
+            )
 
         # 3. sanity check: same ID should mean same name (excluding square bracket terms)
-        named = found & df_ege_locators[NAME_COL].notna()
+        named = found & df_ege_run[self.name_col].notna()
         ratios = pd.Series(
             [
                 fuzz.ratio(strip_square_brackets(a) or a, strip_square_brackets(b) or b)
                 for a, b in zip(
-                    df_ege_locators.loc[named, NAME_COL],
-                    df_ege_locators.loc[named, f"{OFFICIAL_LOCATOR}.name"],
+                    df_ege_run.loc[named, self.name_col],
+                    df_ege_run.loc[named, f"{OFFICIAL_LOCATOR}.name"],
                 )
             ],
-            index=df_ege_locators.index[named],
+            index=df_ege_run.index[named],
             dtype=float,
         )
         # doubt the ID match only if none of its name variants is alike enough
@@ -254,13 +234,13 @@ class CenProcessor(EnergyProcessor):
         doubtful = best.index[best < 90.0]  # be alike (allow tiny errors 'PVF'->'PFV')
         for idx in doubtful:
             logger.warning(
-                f"ID {df_ege_locators.at[idx, CODE_COL]}: CEN name "
-                f"'{df_ege_locators.at[idx, NAME_COL]}' differs from official name "
-                f"'{df_ege_locators.at[idx, f'{OFFICIAL_LOCATOR}.name']}' "
+                f"ID {df_ege_run.at[idx, self.code_col]}: CEN name "
+                f"'{df_ege_run.at[idx, self.name_col]}' differs from official name "
+                f"'{df_ege_run.at[idx, f'{OFFICIAL_LOCATOR}.name']}' "
                 f"(ratio {ratios[idx]:.0f}) - left to the pipeline to match."
             )
         doubtful_ids = codes.isin(codes[doubtful])  # all its rows, named or not
-        df_ege_locators.loc[
+        df_ege_run.loc[
             doubtful_ids,
             [
                 f"{OFFICIAL_LOCATOR}.lat",
@@ -272,32 +252,33 @@ class CenProcessor(EnergyProcessor):
         # 4. sanity check: the official point should lie in its own region
         off_region = pd.Index([])
         if self.region_reg is not None:
-            located = df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"].notna()
+            located = df_ege_run[f"{OFFICIAL_LOCATOR}.lat"].notna()
             levels = pd.Series(
                 [
-                    self.region_reg.classify_match(COUNTRY, region, (lat, lon))
+                    self.region_reg.classify_match(self.country, region, (lat, lon))
                     for region, lat, lon in zip(
-                        df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.region"],
-                        df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
-                        df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lon"],
+                        df_ege_run.loc[located, f"{OFFICIAL_LOCATOR}.region"],
+                        df_ege_run.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
+                        df_ege_run.loc[located, f"{OFFICIAL_LOCATOR}.lon"],
                     )
                 ],
-                index=df_ege_locators.index[located],
+                index=df_ege_run.index[located],
                 dtype=object,
             )
             off_region = levels.index[levels == "mismatch"]  # not "within_bounds"
             for code, name, region in (
-                df_ege_locators.loc[
-                    off_region, [CODE_COL, NAME_COL, f"{OFFICIAL_LOCATOR}.region"]
+                df_ege_run.loc[
+                    off_region,
+                    [self.code_col, self.name_col, f"{OFFICIAL_LOCATOR}.region"],
                 ]
-                .drop_duplicates(subset=CODE_COL)
+                .drop_duplicates(subset=self.code_col)
                 .itertuples(index=False)
             ):
                 logger.warning(
                     f"ID {code}: official point of '{name}' lies outside its own region "
                     f"'{region}' - left to the pipeline to match."
                 )
-            df_ege_locators.loc[
+            df_ege_run.loc[
                 codes.isin(codes[off_region]),
                 [
                     f"{OFFICIAL_LOCATOR}.lat",
@@ -306,7 +287,7 @@ class CenProcessor(EnergyProcessor):
                 ],
             ] = None
 
-        located = df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"].notna()
+        located = df_ege_run[f"{OFFICIAL_LOCATOR}.lat"].notna()
         logger.info(
             f"Found coordinates for {codes[located].nunique()} of {codes.nunique()} EGE "
             f"IDs (left to the pipeline: {codes[doubtful].nunique()} as names differ, "
@@ -314,7 +295,7 @@ class CenProcessor(EnergyProcessor):
         )
 
         obsolete_cols = [f"{OFFICIAL_LOCATOR}.id", f"{OFFICIAL_LOCATOR}.name"]
-        return df_ege_locators.drop(columns=obsolete_cols)
+        return df_ege_run.drop(columns=obsolete_cols)
 
     def _clean_file(
         self, df_eg: pd.DataFrame, period: str
@@ -329,8 +310,8 @@ class CenProcessor(EnergyProcessor):
         rows is known to be right - the hour is deleted for the whole EGE (incl. all of
         its configurations), so that its total is missing (NaN) rather than wrong.
 
-        Repeats are matched on the configuration and 'hour', not 'fecha_hora': on the day
-        the clocks go back, 'hour' 25 shares its label with 'hour' 1 (s. `_hours_to_utc`).
+        Repeats are matched on the configuration and 'hora', not 'fecha_hora': on the day
+        the clocks go back, 'hora' 25 shares its label with 'hora' 1 (s. `_hours_to_utc`).
 
         Args:
             df_eg (pd.DataFrame): A raw CSV's rows, in layout names, with their "id".
@@ -344,7 +325,7 @@ class CenProcessor(EnergyProcessor):
                     hours whose copies disagree ("disputed_hours").
         """
         df_eg = df_eg.drop_duplicates()
-        key = [CONFIG_COL, "hour"]
+        key = [CONFIG_COL, HOUR_COL]
         repeated = df_eg.duplicated(subset=key).to_numpy()
         if not repeated.any():
             return df_eg, {}
@@ -356,15 +337,15 @@ class CenProcessor(EnergyProcessor):
 
         # the EGEs' hours in doubt, and every row of them (all their configurations)
         in_doubt = df_eg.set_index(key).index.isin(again.index[differ])
-        ege_hours = df_eg.loc[in_doubt, ["id", "hour"]].drop_duplicates()
-        disputed = pd.MultiIndex.from_frame(df_eg[["id", "hour"]]).isin(
+        ege_hours = df_eg.loc[in_doubt, ["id", HOUR_COL]].drop_duplicates()
+        disputed = pd.MultiIndex.from_frame(df_eg[["id", HOUR_COL]]).isin(
             pd.MultiIndex.from_frame(ege_hours)
         )
         if disputed.any():
             logger.warning(
                 f"{period}: copies of {int(differ.sum())} repeated configuration hours "
                 f"report different values, so these EGEs' hours are left out (NaN): "
-                f"{ege_hours.groupby('id')['hour'].apply(sorted).to_dict()}."
+                f"{ege_hours.groupby('id')[HOUR_COL].apply(sorted).to_dict()}."
             )
 
         logger.warning(
@@ -450,7 +431,7 @@ class CenProcessor(EnergyProcessor):
         """Place one raw CSV's hours in UTC, as CEN reports them around DST changes.
 
         Args:
-            df_eg (pd.DataFrame): A raw CSV's rows ("timestamp"='fecha_hora', "hour"='hora').
+            df_eg (pd.DataFrame): A raw CSV's rows ("timestamp"='fecha_hora').
             day (str): The local date the CSV holds, e.g. '2023-04-02'.
 
         Returns:
@@ -458,10 +439,10 @@ class CenProcessor(EnergyProcessor):
                 placeholder), and which rows are placeholders for a skipped hour.
 
         Raises:
-            DataStructureError: If 'hour' lies outside 1-25 or disagrees with 'fecha_hora',
+            DataStructureError: If 'hora' lies outside 1-25 or disagrees with 'fecha_hora',
                 or a row of a DST change appears on a day without that change.
         """
-        hour = df_eg["hour"].astype(int)
+        hour = df_eg[HOUR_COL].astype(int)
         if not hour.between(1, 25).all():
             raise DataStructureError(f"'hora' outside 1-25: {sorted(set(hour))}")
 

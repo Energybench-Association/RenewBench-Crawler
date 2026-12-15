@@ -38,16 +38,22 @@ FUELTYPE_MAPPING = {
 # ---------------------------------------------------------------------------
 # AESO's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
 OPERATOR_INFO = OperatorInfo(
+    name_matchable=True,
     country="Canada",
-    region="Alberta",
-    name_col="Asset Name",
+    region="Alberta",  # except for Fort Nelson (s. `AesoProcessor._get_own_coordinates`)
+    name_col="Asset Name",  # e.g. 'AFG1 APF Athabasca' (= code + name)
     name_str_style="real",  # once code_col prefix is removed ('AFG1 ...')
-    code_col="Asset Short Name",
+    code_col="Asset Short Name",  # e.g. 'AFG1'
     fuel_col="Fuel Type",
     fuel_sub_col="Sub Fuel Type",
     fuel_mapping=FUELTYPE_MAPPING,
-    name_matchable=True,
+    time_col="Date (MST)",
+    value_col="Volume",
+    capacity_col="Maximum Capability",
 )
+
+# AESO's other raw columns (processing only)
+MPT_COL = "Date (MPT)"  # Mountain Prevailing Time: the local clock, incl. DST
 
 
 # ---------------------------------------------------------------------------

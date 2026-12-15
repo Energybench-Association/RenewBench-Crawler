@@ -8,7 +8,12 @@ from loguru import logger
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR, SYSOP_CODE_COL
 from rbc.energy.aeso.locator import AesoLocator
-from rbc.energy.aeso.mappings import FUELS_PER_EGE_TO_STAC, FUELS_TO_STAC, OPERATOR_INFO
+from rbc.energy.aeso.mappings import (
+    FUELS_PER_EGE_TO_STAC,
+    FUELS_TO_STAC,
+    MPT_COL,
+    OPERATOR_INFO,
+)
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
@@ -16,25 +21,7 @@ from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
 SOURCE = "aeso"
-
-# AESO columns
-COUNTRY = OPERATOR_INFO["country"]
-REGION = OPERATOR_INFO["region"]  # except for Fort Nelson (s. `_get_own_coordinates`)
-NAME_COL = OPERATOR_INFO[
-    "name_col"
-]  # e.g. 'AFG1 APF Athabasca' (the code, then the name)
-CODE_COL = OPERATOR_INFO["code_col"]  # e.g. 'AFG1'
-MPT_COL = "Date (MPT)"  # Mountain Prevailing Time: the local clock, incl. DST
 MST_OFFSET = pd.Timedelta(hours=7)  # Mountain Standard Time = UTC-7, all year
-
-# Map: AESO's raw columns → the shared layout's (s. docs/data_sources.md, renamed on loading)
-AESO_COLUMNS = {
-    "Date (MST)": "timestamp",
-    "Volume": "value",
-    "Maximum Capability": "generation_capacity",
-    "Fuel Type": "fuel_type",
-    "Sub Fuel Type": "fuel_subtype",
-}
 
 # STAC Collection details for AESO, its license and our processing
 AESO_DATA_URL = "https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/"
@@ -112,8 +99,7 @@ class AesoProcessor(EnergyProcessor):
 
     DATASET = AESO_DATASET
     TZ = "America/Edmonton"  # local clock ('Date (MPT)') used for file months & checks
-    COLUMNS = AESO_COLUMNS
-    EGE_COLUMNS = [NAME_COL, "generation_capacity", "fuel_type", "fuel_subtype"]
+    OPERATOR_INFO = OPERATOR_INFO
     STAC_DEFAULTS = {  # s. docs/data_sources.md
         "entity_type": "facility",
         "measurement_type": "gross_output",
@@ -162,7 +148,7 @@ class AesoProcessor(EnergyProcessor):
     # ------------------------------------------------------------------
     # HOOKS (s. EnergyProcessor)
     # ------------------------------------------------------------------
-    def _get_own_coordinates(self, df_ege_sysop: pd.DataFrame) -> pd.DataFrame:
+    def _get_own_coordinates(self, df_ege_run: pd.DataFrame) -> pd.DataFrame:
         """Add the coordinates from AESO's own location data to the distinct EGE rows.
 
         Coordinate finding includes the following steps (plus logging):
@@ -185,80 +171,82 @@ class AesoProcessor(EnergyProcessor):
         official coordinates keep empty ones, for the pipeline to fill.
 
         Args:
-            df_ege_sysop (pd.DataFrame): The distinct EGE rows of a run (s. `Run.df`).
+            df_ege_run (pd.DataFrame): The run's distinct EGE rows, coordinate finding's
+                columns in raw names (s. `Run.df`).
 
         Returns:
-            df_ege_locators (pd.DataFrame): The EGE rows, names stripped, with the
+            df_ege_run (pd.DataFrame): The EGE rows, names stripped, with the
                 'official.*' columns added.
         """
         # 0. strip the code prefix from the names, for matching by the name only
-        df_ege_locators = df_ege_sysop.assign(
+        df_ege_run = df_ege_run.assign(
             **{
-                NAME_COL: self._strip_codes(
-                    df_ege_sysop[NAME_COL], df_ege_sysop[CODE_COL]
+                self.name_col: self._strip_codes(
+                    df_ege_run[self.name_col], df_ege_run[self.code_col]
                 )
             }
         )
 
         # 1. look up all EGE IDs in AESO's location data (incl. operator, sites)
-        df_ege_locators = self._add_official_loc_columns(
-            df_ege_locators,
-            code_col=CODE_COL,
+        df_ege_run = self._add_official_loc_columns(
+            df_ege_run,
             cols=["lat", "lon", "geometry", "operator"],
         )
-        located = df_ege_locators[f"{OFFICIAL_LOCATOR}.lat"].notna()
-        df_ege_locators[f"{OFFICIAL_LOCATOR}.match_method"] = located.map(
+        located = df_ege_run[f"{OFFICIAL_LOCATOR}.lat"].notna()
+        df_ege_run[f"{OFFICIAL_LOCATOR}.match_method"] = located.map(
             {True: f"{OFFICIAL_LOCATOR}_id_exact"}
         )
 
         # 2. overview of which EGEs were found (the location data has today's assets only)
-        codes = df_ege_locators[CODE_COL]
-        found = df_ege_locators[f"{OFFICIAL_LOCATOR}.id"].notna()
+        codes = df_ege_run[self.code_col]
+        found = df_ege_run[f"{OFFICIAL_LOCATOR}.id"].notna()
         # by ID, as one may have several names (NPC1: 'Denis St. Pierre', 'Northstone ...')
         if not_found := sorted(codes[~found].unique()):
             logger.info(
                 f"{len(not_found)} EGE IDs not in AESO location data: {not_found}"
             )
-        several = df_ege_locators[f"{OFFICIAL_LOCATOR}.geometry"].notna()
-        if on_sites := sorted(df_ege_locators.loc[several, NAME_COL].unique()):
+        several = df_ege_run[f"{OFFICIAL_LOCATOR}.geometry"].notna()
+        if on_sites := sorted(df_ege_run.loc[several, self.name_col].unique()):
             logger.info(f"{len(on_sites)} EGEs lie on several sites: {on_sites}")
 
         # 3. add the region: Alberta for all except for one single official point outside it
-        df_ege_locators[f"{OFFICIAL_LOCATOR}.region"] = REGION
+        df_ege_run[f"{OFFICIAL_LOCATOR}.region"] = self.region
         off_region = pd.Index([])
         if self.region_reg is not None:
             levels = pd.Series(
                 [
-                    self.region_reg.classify_match(COUNTRY, REGION, (lat, lon))
+                    self.region_reg.classify_match(
+                        self.country, self.region, (lat, lon)
+                    )
                     for lat, lon in zip(
-                        df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
-                        df_ege_locators.loc[located, f"{OFFICIAL_LOCATOR}.lon"],
+                        df_ege_run.loc[located, f"{OFFICIAL_LOCATOR}.lat"],
+                        df_ege_run.loc[located, f"{OFFICIAL_LOCATOR}.lon"],
                     )
                 ],
-                index=df_ege_locators.index[located],
+                index=df_ege_run.index[located],
                 dtype=object,
             )
             off_region = levels.index[levels == "mismatch"]  # not "within_bounds"
             for code, name in (
-                df_ege_locators.loc[off_region, [CODE_COL, NAME_COL]]
-                .drop_duplicates(subset=CODE_COL)
+                df_ege_run.loc[off_region, [self.code_col, self.name_col]]
+                .drop_duplicates(subset=self.code_col)
                 .itertuples(index=False)
             ):
                 logger.info(
-                    f"ID {code}: official point of '{name}' lies outside {REGION} - "
+                    f"ID {code}: official point of '{name}' lies outside {self.region} - "
                     f"point kept, region left empty."
                 )
-            df_ege_locators.loc[off_region, f"{OFFICIAL_LOCATOR}.region"] = None
+            df_ege_run.loc[off_region, f"{OFFICIAL_LOCATOR}.region"] = None
 
         logger.info(
             f"Found coordinates for {codes[located].nunique()} of {codes.nunique()} EGE "
-            f"IDs (on several sites: {codes[several].nunique()}, outside {REGION}: "
+            f"IDs (on several sites: {codes[several].nunique()}, outside {self.region}: "
             f"{codes[off_region].nunique()}; left to the pipeline: "
             f"{codes[~located].nunique()})."
         )
 
         obsolete_cols = [f"{OFFICIAL_LOCATOR}.id"]
-        return df_ege_locators.drop(columns=obsolete_cols)
+        return df_ege_run.drop(columns=obsolete_cols)
 
     def _prepare_for_zarr(
         self, df_eg: pd.DataFrame, month: str
@@ -339,7 +327,9 @@ class AesoProcessor(EnergyProcessor):
 
         # --- ADD ENERGY FIELD(S): entity_name
         latest_by_id = latest.set_index("id").reindex(fields.index)  # if empty=no value
-        fields["entity_name"] = self._strip_codes(latest_by_id[NAME_COL], codes).fillna(
+        fields["entity_name"] = self._strip_codes(
+            latest_by_id[self.name_col], codes
+        ).fillna(
             df_ege_locators.set_index("id")["entity_name"]  # EGEs without values
         )
         fields = fields.join(self.fuel_def.map(df=latest))
