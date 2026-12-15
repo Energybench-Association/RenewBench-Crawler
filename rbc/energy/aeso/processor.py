@@ -6,9 +6,9 @@ import pandas as pd
 from loguru import logger
 
 from rbc.config.schema import PublishConfig
-from rbc.coordinates.mappings import OFFICIAL_LOCATOR, OPERATOR_METADATA, SYSOP_CODE_COL
+from rbc.coordinates.mappings import OFFICIAL_LOCATOR, SYSOP_CODE_COL
 from rbc.energy.aeso.locator import AesoLocator
-from rbc.energy.aeso.mappings import FUELS_PER_EGE_TO_STAC, FUELS_TO_STAC
+from rbc.energy.aeso.mappings import FUELS_PER_EGE_TO_STAC, FUELS_TO_STAC, OPERATOR_INFO
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
@@ -18,11 +18,12 @@ from rbc.utils.errors import DataStructureError
 SOURCE = "aeso"
 
 # AESO columns
-META = OPERATOR_METADATA[SOURCE]
-COUNTRY = META["country"]
-REGION = META["region"]  # except for Fort Nelson, BC (s. `_get_own_coordinates`)
-NAME_COL = META["name_col"]  # e.g. 'AFG1 APF Athabasca' (the code, then the name)
-CODE_COL = META["code_col"]  # e.g. 'AFG1'
+COUNTRY = OPERATOR_INFO["country"]
+REGION = OPERATOR_INFO["region"]  # except for Fort Nelson (s. `_get_own_coordinates`)
+NAME_COL = OPERATOR_INFO[
+    "name_col"
+]  # e.g. 'AFG1 APF Athabasca' (the code, then the name)
+CODE_COL = OPERATOR_INFO["code_col"]  # e.g. 'AFG1'
 MPT_COL = "Date (MPT)"  # Mountain Prevailing Time: the local clock, incl. DST
 MST_OFFSET = pd.Timedelta(hours=7)  # Mountain Standard Time = UTC-7, all year
 

@@ -9,7 +9,6 @@ from rapidfuzz import fuzz
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import (
     OFFICIAL_LOCATOR,
-    OPERATOR_METADATA,
     SYSOP_NAME_COL,
 )
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
@@ -17,6 +16,7 @@ from rbc.energy.cen.locator import CenLocator
 from rbc.energy.cen.mappings import (
     FUELS_PER_EGE_TO_STAC,
     FUELS_TO_STAC,
+    OPERATOR_INFO,
     STATUSES_TO_STAC,
 )
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
@@ -29,10 +29,9 @@ from rbc.utils.errors import DataStructureError
 SOURCE = "cen"
 
 # CEN columns
-META = OPERATOR_METADATA[SOURCE]
-COUNTRY = META["country"]
-NAME_COL = META["name_col"]
-CODE_COL = META["code_col"]
+COUNTRY = OPERATOR_INFO["country"]
+NAME_COL = OPERATOR_INFO["name_col"]
+CODE_COL = OPERATOR_INFO["code_col"]
 CONFIG_COL = "id_opreal"  # a CEN EGE's ('central') operating configuration
 
 # Map: CEN's raw columns → the shared layout's (s. docs/data_sources.md, renamed on loading)

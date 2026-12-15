@@ -18,7 +18,6 @@ from rbc.coordinates.mappings import (
     SYSOP_FUEL_SUB_COL,
     SYSOP_NAME_COL,
     SYSOP_REGION_COL,
-    OperatorInfo,
 )
 from rbc.coordinates.match_schema import MatchCandidate
 from rbc.coordinates.pipelines._base import BasePipeline
@@ -26,6 +25,7 @@ from rbc.coordinates.resources.gem import GEMLocator
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.resources.osmpp import OSMPPLocator
 from rbc.coordinates.resources.overpass import OverpassLocator
+from rbc.energy.utils.mappings import OperatorInfo
 
 BASE_MODULE = "rbc.coordinates.pipelines._base"
 

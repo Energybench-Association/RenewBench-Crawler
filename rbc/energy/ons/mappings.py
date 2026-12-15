@@ -1,9 +1,10 @@
 """ONS MAPPINGS."""
 
+from rbc.energy.utils.mappings import OperatorInfo
 from rbc.energy.utils.stac.fuel import Fuel, RawFuel
 
 # ---------------------------------------------------------------------------
-# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# Coordinate Finding Definitions
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
 FUELTYPE_BASE_MAPPING = {
@@ -90,6 +91,24 @@ for key, value in EGE_NAME_BASE_TRANSLATIONS.items():
             EGE_NAME_TRANSLATIONS[key.removesuffix("m") + "ns"] = value
         elif key.endswith("el"):
             EGE_NAME_TRANSLATIONS[key.removesuffix("l") + "is"] = value
+
+
+# ---------------------------------------------------------------------------
+# Operator Definition (OPERATOR_INFO, for coordinate finding & processing)
+# ---------------------------------------------------------------------------
+# ONS's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
+OPERATOR_INFO = OperatorInfo(
+    country="Brazil",
+    name_col="nom_usina",
+    name_str_style="real",
+    name_mapping=EGE_NAME_TRANSLATIONS,
+    code_col="id_ons",
+    fuel_col="nom_tipousina",
+    fuel_sub_col="nom_tipocombustivel",
+    fuel_mapping=FUELTYPE_MAPPING,
+    region_col="nom_estado",
+    name_matchable=True,
+)
 
 
 # ---------------------------------------------------------------------------

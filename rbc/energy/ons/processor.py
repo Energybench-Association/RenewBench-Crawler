@@ -6,11 +6,11 @@ import pandas as pd
 from loguru import logger
 
 from rbc.config.schema import PublishConfig
-from rbc.coordinates.mappings import OPERATOR_METADATA
 from rbc.energy.ons.mappings import (
     ENTITY_TYPES_TO_STAC,
     FUELS_TO_STAC,
     MEASUREMENT_TYPES_TO_STAC,
+    OPERATOR_INFO,
 )
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
@@ -23,8 +23,7 @@ from rbc.utils.errors import DataStructureError
 SOURCE = "ons"
 
 # ONS columns
-META = OPERATOR_METADATA[SOURCE]
-CODE_COL = META["code_col"]
+CODE_COL = OPERATOR_INFO["code_col"]
 MODE_COL = "cod_modalidadeoperacao"  # Operation mode, e.g. TIPO I, Conjunto de Usinas
 CEG_COL = "ceg"  # ANEEL's plant code, e.g. 'UHE.PH.AM.000190-2.01' ('-'/'ND' if none)
 CEG_PATTERN = r"[A-Z]{3}\.[A-Z]{2}\.[A-Z]{2}\.\d{6}-\d\.\d{2}"

@@ -1,9 +1,10 @@
 """AESO MAPPINGS."""
 
+from rbc.energy.utils.mappings import OperatorInfo
 from rbc.energy.utils.stac.fuel import Fuel, Fuels, RawFuel
 
 # ---------------------------------------------------------------------------
-# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# Coordinate Finding Definitions
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
 # Map: AESO's 'Fuel Type' and 'Sub Fuel Type' → fuel words the locators use
@@ -30,6 +31,23 @@ FUELTYPE_MAPPING = {
     "Oil/Gas": "oil, natural gas",
     # "Composite" names no fuel: left to the main type (Swan Hills: gas, geothermal)
 }
+
+
+# ---------------------------------------------------------------------------
+# Operator Definition (OPERATOR_INFO, for coordinate finding & processing)
+# ---------------------------------------------------------------------------
+# AESO's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
+OPERATOR_INFO = OperatorInfo(
+    country="Canada",
+    region="Alberta",
+    name_col="Asset Name",
+    name_str_style="real",  # once code_col prefix is removed ('AFG1 ...')
+    code_col="Asset Short Name",
+    fuel_col="Fuel Type",
+    fuel_sub_col="Sub Fuel Type",
+    fuel_mapping=FUELTYPE_MAPPING,
+    name_matchable=True,
+)
 
 
 # ---------------------------------------------------------------------------
