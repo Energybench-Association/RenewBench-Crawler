@@ -24,10 +24,11 @@ from rbc.coordinates.mappings import COUNTRY_OSM_RELATION_ID_MAP
 from rbc.coordinates.match_schema import OSM_SCHEMA
 
 OVERPASS_URLS = [
-    "https://overpass.kumi.systems/api/interpreter",
-    "https://overpass.private.coffee/api/interpreter",
-    "https://overpass-api.de/api/interpreter",  # sometimes gives 406 Client Error
-    "https://lz4.overpass-api.de/api/interpreter",  # sometimes gives 406 Client Error
+    "https://maps.vk.com/osm/tools/overpass/api/interpreter",  # works about 50/50
+    "https://overpass.kumi.systems/api/interpreter",  # currently: no JSON response
+    "https://overpass.private.coffee/api/interpreter",  # currently: JSON response
+    "https://overpass-api.de/api/interpreter",  # if used too much: 406 Client Error
+    "https://lz4.overpass-api.de/api/interpreter",  # if used too much: 406 Client Error
 ]
 BLOCKED_OVERPASS_URLS: set[str] = set()
 PERMANENT_BLOCK_CODES = {403, 406}
@@ -233,7 +234,7 @@ def post_overpass(query: str, label: str) -> dict | None:
     """
     for endpoint in active_endpoints():
         log_str = f"Overpass endpoint '{endpoint}' request for '{label}'"
-        attempt = 0
+        retry = 0
 
         while True:
             try:
@@ -247,11 +248,11 @@ def post_overpass(query: str, label: str) -> dict | None:
                 time_str = f"{time.perf_counter() - tick:.2f}s"
                 status = response.status_code
 
-                if status in RETRY_CODES and attempt < MAX_RETRIES:  # wait, then retry
-                    attempt += 1
+                if status in RETRY_CODES and retry < MAX_RETRIES:  # wait, then retry
+                    retry += 1
                     logger.warning(
-                        f"{log_str} got HTTP {status} (attempt {attempt}/{MAX_RETRIES}). "
-                        f"Sleeping {RETRY_DELAY}s..."
+                        f"{log_str} got HTTP {status}. Retry {retry}/{MAX_RETRIES} "
+                        f"in {RETRY_DELAY}s..."
                     )
                     time.sleep(RETRY_DELAY)
                     continue
