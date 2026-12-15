@@ -210,6 +210,18 @@ class EiaConfig(PathValidation, AccessValidation, BaseModel):
     access: AccessAPI
 
 
+class ElexonConfig(PathValidation, BaseModel):
+    """Configuration schema for the Elexon energy data source.
+
+    Attributes:
+        source (Literal): Name of the data source.
+        paths (Paths): Paths pydantic model for paths.
+    """
+
+    source: Literal["elexon"] = "elexon"
+    paths: Paths
+
+
 class EntsoeConfig(PathValidation, AccessValidation, BaseModel):
     """Configuration schema for the ENTSO-E energy data source.
 
@@ -444,6 +456,7 @@ SCHEMA_REGISTRY: dict[str, Type[BaseModel]] = {
     "cen": CenConfig,
     "eat": EatConfig,
     "eia": EiaConfig,
+    "elexon": ElexonConfig,
     "entsoe": EntsoeConfig,
     "epias": EpiasConfig,
     "ieso": IesoConfig,

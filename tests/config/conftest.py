@@ -34,6 +34,7 @@ def source_configs(tmp_path: Path) -> dict:
             "paths": {"dst_dir_raw": str(Path(tmp_path, "eia"))},
             "access": {"api_key": "token"},
         },
+        "elexon": {"paths": {"dst_dir_raw": str(Path(tmp_path, "elexon"))}},
         "entsoe": {
             "paths": {"dst_dir_raw": str(Path(tmp_path, "entsoe"))},
             "access": {"api_key": "token"},
