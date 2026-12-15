@@ -221,15 +221,22 @@ class EnergyProcessor(ABC):
                 f"No raw '{self.DATASET.sysop}' data found in {self.input_dir}{for_periods}."
             )
 
+        dfs_ege_locators = []  # each run's EGEs with their coordinates, for the map
         for run in runs:
             logger.info(f"Processing run '{run.name}'")
             try:
-                self._process_run(run)
+                dfs_ege_locators.append(self._process_run(run))
             except Exception as e:
                 logger.exception(f"Processing {run.map_label} failed: {e}")
                 raise
 
-    def _process_run(self, run: Run) -> None:
+        build_map(
+            dfs_ege_locators,
+            labels=[run.map_label for run in runs],
+            output_dir=self.coordinates_dir,
+        )
+
+    def _process_run(self, run: Run) -> pd.DataFrame:
         """Process one run (raw data dir) end to end (s. class docstring).
 
         Each run (raw data dir such as one temporal resolution) is processed end to end:
@@ -250,6 +257,9 @@ class EnergyProcessor(ABC):
         Args:
             run (Run): The run's EGE rows and raw files.
 
+        Returns:
+            pd.DataFrame: The run's EGEs with their coordinates (one row per EGE).
+
         Raises:
             ValueError: If coordinate finding returns no EGEs for the run.
         """
@@ -265,9 +275,6 @@ class EnergyProcessor(ABC):
         if df_ege_locators is None or len(df_ege_locators) == 0:
             raise ValueError(f"Coordinate finding returned no EGEs for {run.name}.")
 
-        build_map(
-            [df_ege_locators], labels=[run.map_label], output_dir=self.coordinates_dir
-        )
         df_ege_locators = df_ege_locators.assign(
             id=self._get_global_ids(
                 codes=df_ege_locators[SYSOP_CODE_COL],
@@ -378,6 +385,8 @@ class EnergyProcessor(ABC):
             drop_stac(self.publish_cfg.lsdf.dst_dir_inbox, collection, items)
         elif self.publish:
             publish_stac(self.publish_cfg.s3.url_stac_api, collection, items)
+
+        return df_ege_locators
 
     # ------------------------------------------------------------------
     # HOOKS (operator-specific)
