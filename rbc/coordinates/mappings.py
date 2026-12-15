@@ -138,6 +138,14 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
         name_col="",
         name_matchable=False,  # reported per prefecture, never per EGE
     ),
+    "smard": OperatorInfo(
+        country="Germany",
+        name_col="unit_name",
+        code_col="production_id",
+        fuel_col="fuel",
+        region_col="state",
+        name_matchable=False,  # its generation data already carries lat/lon per EGE
+    ),
     "taipower": OperatorInfo(  # todo: check if other name_str_style def required
         country="Taiwan",
         name_col="name",
