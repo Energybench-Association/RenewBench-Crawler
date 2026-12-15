@@ -9,7 +9,6 @@ from typing import cast
 import pandas as pd
 import pytest
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import OPERATOR_METADATA, SYSOP_CODE_COL
 from rbc.coordinates.match_schema import MatchCandidate
 from rbc.coordinates.pipelines.entsoe import (
@@ -21,6 +20,7 @@ from rbc.coordinates.resources.eic import EICCodeRegistry
 from rbc.coordinates.resources.gem import GEMLocator
 from rbc.coordinates.resources.overpass import OverpassLocator
 from rbc.coordinates.resources.ppm import PPMLocator
+from rbc.energy.utils.load import Run
 
 NAME_COL = OPERATOR_METADATA["entsoe"].get("name_col")
 CODE_COL = OPERATOR_METADATA["entsoe"].get("code_col")

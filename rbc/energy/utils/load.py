@@ -1,7 +1,8 @@
-"""Filesystem-side inputs for coordinate finding.
+"""Filesystem-side inputs for energy processing and coordinate finding.
 
-Resolves the raw CSV directory layout into plain values the pipelines can take as
-arguments, so that the pipelines themselves never have to read the filesystem.
+Resolves the raw CSV directory layout (s. `downloading.py`) into runs: plain values the
+processors and coordinate finding pipelines take as arguments, so that the pipelines
+themselves never have to read the filesystem.
 """
 
 from collections.abc import Iterator
@@ -98,6 +99,9 @@ def load_runs(
         yield Run(sysop=sysop, name=name, zone=zone, files=files, df=df)
 
 
+# ---------------------------------------------------------------------------
+# HELPER FUNCTIONS
+# ---------------------------------------------------------------------------
 def _collect_dirs(input_paths: list[Path | str]) -> list[Path]:
     """Resolve one or more input paths into a flat, sorted list of directories.
 

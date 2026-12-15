@@ -7,11 +7,11 @@ from unittest.mock import create_autospec
 import pandas as pd
 import pytest
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.resources.eic import EICCodeRegistry
 from rbc.coordinates.resources.gem import GEMLocator
 from rbc.coordinates.resources.osmpp import OSMPPLocator
 from rbc.coordinates.resources.ppm import PPMLocator
+from rbc.energy.utils.load import Run
 
 
 @pytest.fixture(autouse=True)  # applied to all test files in the pipeline directory

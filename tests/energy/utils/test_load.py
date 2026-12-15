@@ -1,4 +1,4 @@
-# tests/coordinates/test_load.py
+# tests/energy/utils/test_load.py
 """Tests for reading an operator's raw CSV directories into runs."""
 
 from dataclasses import replace
@@ -9,7 +9,9 @@ import pandas as pd
 import pytest
 from loguru import logger
 
-from rbc.coordinates.load import (
+from rbc.coordinates.mappings import OPERATOR_METADATA
+from rbc.coordinates.pipelines.default import DefaultPipeline
+from rbc.energy.utils.load import (
     Run,
     _collect_dirs,
     _get_other_tres_dirs,
@@ -18,8 +20,6 @@ from rbc.coordinates.load import (
     _recover_names,
     load_runs,
 )
-from rbc.coordinates.mappings import OPERATOR_METADATA
-from rbc.coordinates.pipelines.default import DefaultPipeline
 
 ENTSOE_NAME = OPERATOR_METADATA["entsoe"]["name_col"]
 ENTSOE_CODE = OPERATOR_METADATA["entsoe"].get("code_col")
@@ -203,7 +203,7 @@ class TestLoadRuns:
                 raise ValueError("unreadable")
             return pd.DataFrame({"central": ["TER ALPHA"]})
 
-        with patch("rbc.coordinates.load._load_ege_rows", side_effect=load):
+        with patch("rbc.energy.utils.load._load_ege_rows", side_effect=load):
             runs = list(load_runs([Path(tmp_path, "cen")], sysop="cen"))
 
         assert [run.name for run in runs] == ["1h"]
@@ -229,8 +229,8 @@ class TestCollectDirs:
         invalid_csv.write_text("data")
 
         with (
-            patch("rbc.coordinates.load.DATE_PATTERN") as mock_date,
-            patch("rbc.coordinates.load.TRES_PATTERN") as mock_tres,
+            patch("rbc.energy.utils.load.DATE_PATTERN") as mock_date,
+            patch("rbc.energy.utils.load.TRES_PATTERN") as mock_tres,
         ):
             mock_date.match.side_effect = lambda stem: stem == "2023-01-01"
             mock_tres.match.side_effect = lambda part: part == "1h"

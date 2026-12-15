@@ -7,13 +7,13 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.orchestrator import (
     _check_matchable,
     find_coordinates,
     perform_coordinate_finding,
 )
 from rbc.coordinates.pipelines import SharedResources
+from rbc.energy.utils.load import Run
 
 NO_RESOURCES = SharedResources(
     gem_loc=None, ppdb_loc=None, osm_loc=None, region_reg=None, eic_reg=None

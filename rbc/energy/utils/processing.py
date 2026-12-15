@@ -21,7 +21,6 @@ import pandas as pd
 from loguru import logger
 
 from rbc.config.schema import PublishConfig
-from rbc.coordinates.load import Run, load_runs
 from rbc.coordinates.map import build_map
 from rbc.coordinates.mappings import (
     OFFICIAL_LOCATOR,
@@ -33,6 +32,7 @@ from rbc.coordinates.orchestrator import find_coordinates
 from rbc.coordinates.pipelines import SharedResources, build_shared_resources
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.utils.values import normalize_name
+from rbc.energy.utils.load import Run, load_runs
 from rbc.energy.utils.mappings import LAYOUT_COLUMNS, OperatorInfo
 from rbc.energy.utils.stac.entity import EntityTypeDefiner, entity_ids
 from rbc.energy.utils.stac.geometry import geometries

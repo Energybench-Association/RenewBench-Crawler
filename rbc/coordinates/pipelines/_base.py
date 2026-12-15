@@ -21,7 +21,6 @@ import country_converter as coco
 import pandas as pd
 from loguru import logger
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import (
     OFFICIAL_LOCATOR,
     OPERATOR_COLUMNS,
@@ -42,6 +41,7 @@ from rbc.coordinates.utils.fuel import classify_fueltype_match
 from rbc.coordinates.utils.tokenizer import NameTokenizer
 from rbc.coordinates.utils.values import is_missing, normalize_name, strip_str
 from rbc.energy.entsoe.mappings import ACTIVE_ZONES_METADATA
+from rbc.energy.utils.load import Run
 from rbc.utils.errors import MissingDataError
 
 # the operator's own coordinates take precedence over every matched locator's

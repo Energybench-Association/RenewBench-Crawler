@@ -7,7 +7,6 @@ import pandas as pd
 from loguru import logger
 
 import rbc.coordinates.resources.eic as eic
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import SYSOP_CODE_COL, SYSOP_NAME_COL
 from rbc.coordinates.matcher import NameMatcher
 from rbc.coordinates.pipelines._base import BasePipeline
@@ -17,6 +16,7 @@ from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.resources.overpass import OverpassLocator
 from rbc.coordinates.resources.ppm import PPMLocator
 from rbc.coordinates.utils.values import normalize_name, strip_str
+from rbc.energy.utils.load import Run
 
 # Constants for WCODE-related column headers
 WCODE_PREFIX = "wcode"

@@ -8,8 +8,8 @@ import pandas as pd
 import pytest
 from loguru import logger
 
-from rbc.coordinates.load import Run
 from rbc.energy.aemo.mappings import OPERATOR_INFO as AEMO_OPERATOR_INFO
+from rbc.energy.utils.load import Run
 from rbc.energy.utils.processing import (
     STAC_COLS,
     SYSOP_CODE_COL,
