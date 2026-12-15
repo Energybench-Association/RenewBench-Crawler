@@ -118,9 +118,11 @@ def test_download_data_starts_at_min_date(tmp_path: Path) -> None:
     ):
         downloader.download_data()
 
-    tasks = [c.args[0] for c in wrapper.call_args_list]
-    assert tasks[0].date == MIN_DATE
-    assert tasks[-1].date == "2019-12-31"
+    tasks = [c.args[0] for c in wrapper.call_args_list]  # threads: in any order
+    dates = sorted(t.date for t in tasks)
+    assert dates[0] == MIN_DATE
+    assert dates[-1] == "2019-12-31"
+    assert len(dates) == 334  # 2019-02-01 to 2019-12-31
     assert {t.temporal_resolution for t in tasks} == {TRES}
 
 
