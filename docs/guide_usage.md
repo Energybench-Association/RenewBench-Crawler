@@ -189,3 +189,15 @@ current one.
 | Rows a processor keeps out of the data for review (s. the source in the [data sources catalog](data_sources.md))   | `<dst_dir_proc>/review/` (only if there are any)                                                                                                                            |
 | Coordinate finding results and map                                                                                 | `<dst_dir_proc>/coordinates/`                                                                                                                                               |
 | Logs                                                                                                               | `<dst_dir_proc>/logs/`                                                                                                                                                      |
+
+### Comparing releases
+
+To see how a change impacted a system operator's processed metadata, a script is availbale
+to compare the STAC records of two of its releases:
+```commandline
+python -m scripts.energy.compare_releases -s <source> -b <earlier release> -a <later release>
+```
+
+Per resolution, it lists the changed Items and how many records changed, with examples.
+The release itself and what differs on every run (creation time, snapshot, code version)
+don't count as changes.
