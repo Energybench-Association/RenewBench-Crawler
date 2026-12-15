@@ -22,6 +22,7 @@ RenewBench-Crawler package.
 | **New<br>Zealand**       | EAT      | downloader &check;                      | 30 min; per plant        | public            | [Website / Data hosting](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)                                                                                                                                                                                                    |
 | **Japan**                | REI      | downloader &check;                      | hourly; per region       | public            | [Website](https://www.renewable-ei.org/en/activities/statistics/20200619.php), [Dashboard](https://www.renewable-ei.org/en/statistics/electricity/#demand),<br> [Example JSON for 2020](https://www.renewable-ei.org/en/statistics/electricity/data/2020/power-data.json)                                              |
 | **Taiwan**               | Taipower | downloader &check;                      | 10 min; per plant        | public            | [Website](https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_e.html), [JSON](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json),<br> [Example parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)              |
+| **Poland**               | PSE      | downloader &check;<br>processor &check; | 15 min/hourly; per unit  | public            | [Portal](https://raporty.pse.pl/), [API](https://api.raporty.pse.pl/), [Fields](https://api.raporty.pse.pl/EndpointsMap.pdf),<br> [Legacy report](https://www.pse.pl/dane-systemowe/funkcjonowanie-kse/raporty-dobowe-z-pracy-kse/generacja-mocy-jednostek-wytworczych)                                                |
 
 ### Data Source Details
 
@@ -737,6 +738,122 @@ Energy extension:
   `remark_xi` – numbers referring to specific Taipower remarks wherever necessary
 
   `additional_3` – additional remarks field
+
+</details>
+
+<details>
+<summary><b>PSE (Poland)</b></summary>
+
+**Access**
+- Portal: [PSE reports](https://raporty.pse.pl/) (report "Generacja mocy jednostek
+  wytwórczych"), [API](https://api.raporty.pse.pl/) endpoint `gen-jw`, field map
+  [EndpointsMap.pdf](https://api.raporty.pse.pl/EndpointsMap.pdf)
+- Legacy: the same report's [CSV export](https://www.pse.pl/dane-systemowe/funkcjonowanie-kse/raporty-dobowe-z-pracy-kse/generacja-mocy-jednostek-wytworczych)
+  on www.pse.pl (`/getcsv/-/export/csv/PL_GEN_MOC_JW_EPS/data/<YYYYMMDD>`), replaced by the
+  new reports on 14 June 2024
+- Requirements: public, no authentication needed
+- License: PSE's [conditions for the reuse of public sector information](https://www.pse.pl/bip/ponowne-wykorzystanie-informacji-publicznej)
+  (linked from raporty.pse.pl as "Information Regarding the Processing of Data"; s. STAC)
+
+**Download & data structure**
+- Spatial resolution: per generating unit (units of 100 MW or more with an EIC code, as
+  the report's note states), with its plant's name
+- Temporal resolution: 15 min (`gen-jw`, from 2024-06-14), hourly (legacy, until
+  2024-06-13)
+- Available data timespan: 2015-01-01 (legacy; 9 units that day, ~120-150 from February
+  2015) to yesterday (`gen-jw` publishes a day by ~01:20 local time the next day, checked
+  2026-12-15). PSE republishes past days: all of 2025 was republished on 2026-01-18
+  (`publication_ts`), so earlier downloads can differ from the current values.
+- Units: MW. Pumped-storage units also report a pumping mode, usually negative (in
+  mid-2024 some, e.g. Solina, Żydowo, report it positive).
+- Downloadable data: `gen-jw` rows (OData-style `$filter=business_date eq 'YYYY-MM-DD'`,
+  `$first` page size, `nextLink` for the next page); legacy: 1 `.csv` per day (cp1250,
+  `;`, decimal `,`), one row per unit and mode, one column per local hour
+- Files saved as **raw**: 1 `.csv` per day, in `15min/` (`gen-jw`) and `1h/` (legacy)
+- Columns saved as **raw** (`gen-jw`, as the API gives them):
+
+  `dtime` / `dtime_utc` – the interval's **end** in local time (Europe/Warsaw; the hour the
+  clocks repeat written as `02a:15` etc.) / in UTC (`YYYY-MM-DD HH:MM:SS`)
+
+  `period` / `period_utc` – the interval, e.g. `00:00 - 00:15` (local) / `23:00 - 23:15` (UTC)
+
+  `business_date` – the local day
+
+  `resource_code` – the unit's code, e.g. `BEL 2-02` (written with a space or `_`; both
+  spellings occur for different series, e.g. `POL 2-02` and `POL_2-02` on 2024-06-14)
+
+  `power_plant` – the plant's name, e.g. `Bełchatów` (on early days, rows published in
+  mid-2024 give the unit's name instead, e.g. `Dychów H1`, `Połaniec B2` on 2024-06-14)
+
+  `operating_mode` / `operating_mode_eng` – `Generacja` / `Generation` or `Pobór` /
+  `Pumping`
+
+  `value` – generation in MW (missing for some units, e.g. `FJZ_1P01` on 2024-06-14)
+
+  `publication_ts` / `publication_ts_utc` – when PSE published the row
+
+- Columns saved as **raw** (legacy, melted to one row per hour, named as in `gen-jw`):
+
+  `business_date` (`Doba`), `publication_ts` (`Data publikacji`), `resource_code` (`Kod`),
+  `unit_name` (`Nazwa`, e.g. `Bełchatów B02`), `operating_mode` (`Tryb pracy`:
+  `Generacja` or `Pompowanie`), `value` (MW)
+
+  `power_plant` – `unit_name` without its unit part (e.g. `B02`, `H1`, `Blok 9`, `Tg3`),
+  added by the downloader so both reports name plants alike
+
+  `hour` – the local hour column: `1` to `24`, plus `2A` after `2` on the day the clocks
+  are set back (25 hours); on the day they are set forward (23 hours), `2` is empty
+
+**Processing** (`python -m scripts.energy.pse_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Coordinates: PSE has no plant registry, so all EGEs go through
+  [coordinate finding](coordinate_finding.md), by plant name (`power_plant`).
+- Translations: Polish name words to English (for name matching), e.g. `EC`
+  (elektrociepłownia) to combined heat and power plant.
+- Mappings ([`rbc/energy/pse/mappings.py`](../rbc/energy/pse/mappings.py)): operating
+  modes (`OPERATING_MODES`); a mode without a mapping stops processing.
+
+Columns:
+- IDs: `pse-<resource_code>` (lowercase, dashes; an `_` is kept, as `POL 2-02` and
+  `POL_2-02` are different series), e.g. `pse-bel-2-02`. A unit's pumping mode is an EGE of
+  its own: `pse-<resource_code>-pumping`.
+- Values: `value` as reported (MW), missing ones stay missing; pumping values with PSE's
+  sign.
+- Time:
+  - `gen-jw`: `dtime_utc` (the interval's end in UTC, checked on 2025-01-01, 2025-03-30
+    and 2025-10-26) minus 15 minutes = the interval's start in UTC.
+  - legacy: the hour columns are the local day's hours in time order (incl. `2A`; the
+    empty `2` of a 23-hour day is left out), checked on 2023-03-26 and 2023-10-29. The n-th
+    hour starts n-1 hours after local midnight (in UTC).
+
+**STAC**
+
+General:
+- `license`: `'proprietary'`, linking PSE's reuse conditions. They allow commercial and
+  non-commercial reuse, also of processed information, if the source (www.pse.pl) and the
+  date the information was obtained are named, PSE's logo is removed, and processed
+  information is marked as changed, with the scope of changes, without misleading anyone.
+  The description names the source and the publication times kept in the raw data
+  (`publication_ts`) and marks the data as processed in whole or in part.
+- `processing:lineage`: the changes made to PSE's data (on the EnergyBench provider and
+  repeated at the end of the description).
+
+Energy extension:
+- `entity_type`: `'unit'` (a generating unit, the smallest level reported), with
+  `facility_name` = `power_plant`; `entity_name` = `<power_plant> <resource_code>`
+  (+ ` (pumping)`).
+- `entity_ids`: `resource_code` (`pse`). PSE's note says the units have EIC codes, but
+  the reports don't give them.
+- `fuel_type`: `'unknown'`: PSE states no fuels.
+- `measurement_type`: per report:
+  - `'net_output'` for `gen-jw` (15 min): PSE states "Od 14 czerwca 2024 r. PSE w
+    publikacjach dobowych posługują się wielkościami netto" (since 14 June 2024 PSE's
+    daily publications use net values; [PSE news, 15 Jan 2026](https://www.pse.pl/-/rekord-generacji-krajowych-zrodel-wytworczych)),
+    and `gen-jw` is a daily report ("Raporty dobowe z funkcjonowania KSE").
+  - `'gross_output'` for the legacy report (1h): the same statement implies the daily
+    reports before 14 June 2024 were not net, i.e. gross. PSE documents nothing on the
+    legacy report itself.
 
 </details>
 

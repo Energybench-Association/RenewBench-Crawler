@@ -13,6 +13,7 @@ from rbc.energy.entsoe.mappings import EGE_NAME_TRANSLATIONS as ENTSOE_NAME_TRAN
 from rbc.energy.entsoe.mappings import FUELTYPE_CODE_MAPPINGS as ENTSOE_FUEL_MAPPINGS
 from rbc.energy.ons.mappings import EGE_NAME_TRANSLATIONS as ONS_NAME_TRANSLATIONS
 from rbc.energy.ons.mappings import FUELTYPE_MAPPING as ONS_FUEL_MAPPINGS
+from rbc.energy.pse.mappings import EGE_NAME_TRANSLATIONS as PSE_NAME_TRANSLATIONS
 
 
 # ---------------------------------------------------------------------------
@@ -132,6 +133,14 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
         fuel_mapping=ONS_FUEL_MAPPINGS,
         region_col="nom_estado",
         name_matchable=True,
+    ),
+    "pse": OperatorInfo(
+        country="Poland",
+        name_col="power_plant",
+        name_str_style="real",
+        name_mapping=PSE_NAME_TRANSLATIONS,
+        code_col="resource_code",
+        name_matchable=True,  # several units per plant name, located by their plant
     ),
     "rei": OperatorInfo(
         country="Japan",
