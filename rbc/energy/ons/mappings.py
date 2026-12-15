@@ -150,10 +150,10 @@ ENTITY_TYPES_TO_STAC = {
     "TIPO II-B": "facility",
     "TIPO II-C": "facility",
     "TIPO III": "facility",
-    # groups of plants reported together
-    "Conjunto de Usinas": "portfolio",  # Tipo II-C plants in ONS's operating adjustments
-    "Pequenas Usinas (Tipo III)": "portfolio",  # small plants without relation to ONS
-    "Pequenas Usinas (MMGD)": "portfolio",  # micro/mini distributed generation, per area
+    # groups of plants reported together (no owner in common known: not a "portfolio")
+    "Conjunto de Usinas": "aggregate",  # Tipo II-C plants in ONS's operating adjustments
+    "Pequenas Usinas (Tipo III)": "aggregate",  # small plants without relation to ONS
+    "Pequenas Usinas (MMGD)": "aggregate",  # micro/mini distributed generation, per area
 }
 
 # ======= MEASUREMENT TYPES =======

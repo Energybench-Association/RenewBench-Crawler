@@ -32,7 +32,7 @@ JSON = dict[str, Any]  # a JSON object, e.g. a STAC Collection or Item
 STAC_VERSION = "1.0.0"
 VERSION_EXT = "https://stac-extensions.github.io/version/v1.2.0/schema.json"
 ENERGY_EXT = (
-    "https://energybench-association.github.io/stac-extension-energy/v0.1.0/schema.json"
+    "https://energybench-association.github.io/stac-extension-energy/v0.2.0/schema.json"
 )
 THEMES_EXT = "https://stac-extensions.github.io/themes/v1.0.0/schema.json"
 ITEM_ASSETS_EXT = "https://stac-extensions.github.io/item-assets/v1.0.0/schema.json"

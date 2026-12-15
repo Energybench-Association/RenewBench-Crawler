@@ -1083,10 +1083,10 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
     "main, sub, fuel",
     [
         ("Térmica", "Carbón", ("coal", None)),
-        ("Hidráulica", "Embalse", ("hydro", "reservoir")),
-        ("Solar", None, ("solar", "pv")),
-        ("Térmica", "Termosolar", ("solar", "csp")),
-        ("Térmica", "Cogeneración", ("biomass", "chp")),  # ID 1907: its own fuel
+        ("Hidráulica", "Embalse", ("hydro", ["reservoir"])),
+        ("Solar", None, ("solar", ["pv"])),
+        ("Térmica", "Termosolar", ("solar", ["csp"])),
+        ("Térmica", "Cogeneración", ("biomass", ["chp"])),  # ID 1907: its own fuel
     ],
 )
 def test_stac_fuels(cen: CenProcessor, main: str, sub: str | None, fuel: tuple) -> None:
@@ -1120,7 +1120,7 @@ def test_stac_fuels_ignore_case_and_accents(cen: CenProcessor) -> None:
     )
     out = cen.fuel_def.map(df)
     assert out["fuel_type"].to_dict() == {"cen-1907": "biomass", "cen-5": "coal"}
-    assert out.loc["cen-1907", "fuel_subtype"] == "chp"
+    assert out.loc["cen-1907", "fuel_subtype"] == ["chp"]
     assert pd.isna(out.loc["cen-5", "fuel_subtype"])
 
 

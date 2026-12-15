@@ -128,8 +128,8 @@ def test_stac_fuels_hybrid_and_unknown(proc: OnsProcessor) -> None:
     )
     out = proc.fuel_def.map(df)
     assert out.fillna("-").values.tolist() == [
-        ["hybrid", "-", ["solar", "wind"]],
-        ["oil", "diesel", "-"],
+        ["hybrid", ["pv"], ["solar", "wind"]],
+        ["oil", ["diesel"], "-"],
     ]
 
     df.loc[2, "fuel_subtype"] = "Unknown fuel"
@@ -195,8 +195,8 @@ def test_ege_fields_by_operating_mode(proc: OnsProcessor) -> None:
 
     assert out["entity_type"].to_dict() == {
         "ons-c": "facility",  # a group at one point
-        "ons-p": "portfolio",  # a group without one
-        "ons-m": "portfolio",
+        "ons-p": "aggregate",  # a group without one
+        "ons-m": "aggregate",
         "ons-f1": "group",  # parts of one facility (shared CEG)
         "ons-f2": "group",
         "ons-i": "facility",

@@ -103,7 +103,8 @@ class FuelTypeDefiner:
 
         Returns:
             pd.DataFrame: The dataframe indexed by EGE ID with STAC values in columns
-                "fuel_type", "fuel_subtype" and "hybrid_fuel_types" (=list; only for hybrids).
+                "fuel_type", "fuel_subtype" (=list) and "hybrid_fuel_types" (=list; only
+                for hybrids).
 
         Raises:
             DataStructureError: If a reported fuel has no mapping (or an EGE none of its own),
@@ -155,17 +156,16 @@ class FuelTypeDefiner:
 
         Returns:
             pd.DataFrame: The dataframe indexed by EGE ID with "fuel_type", "fuel_subtype"
-                and "hybrid_fuel_types" (s. `map`).
+                (all its fuels' subtypes, also a hybrid's) and "hybrid_fuel_types" (s. `map`).
         """
-        rows: dict[str, tuple[str, str | None, list[str] | None]] = {}
+        rows: dict[str, tuple[str, list[str] | None, list[str] | None]] = {}
         for ege_id, group in fuels.groupby("id"):
             types = sorted(set(group["fuel_type"]))
-            subtypes = sorted(set(group["fuel_subtype"].dropna()))
+            subtypes = sorted(set(group["fuel_subtype"].dropna())) or None
             if len(types) == 1:
-                subtype = subtypes[0] if len(subtypes) == 1 else None
-                rows[ege_id] = (types[0], subtype, None)
+                rows[ege_id] = (types[0], subtypes, None)
             else:
-                rows[ege_id] = ("hybrid", None, types)
+                rows[ege_id] = ("hybrid", subtypes, types)
 
         return pd.DataFrame.from_dict(
             rows,

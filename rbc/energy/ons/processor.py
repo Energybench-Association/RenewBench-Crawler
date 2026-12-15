@@ -254,7 +254,7 @@ class OnsProcessor(EnergyProcessor):
         - "fuel_type"(s): orig. "nom_tipousina" and
           "nom_tipocombustivel" mapped to STAC's vocabulary (s. FUELS_TO_STAC)
         - "entity_type": based on orig. "cod_modalidadeoperacao" (s. ENTITY_TYPES_TO_STAC)
-            "portfolio" for a group of plants without a point (several sites),
+            "aggregate" for a group of plants without a point (several sites),
             "group" for a single plant that is part of a facility
             (s. `EntityTypeDefiner.find_groups`, by CEG or by name and location),
             "facility" in all other cases (s. STAC_DEFAULTS)
@@ -298,8 +298,8 @@ class OnsProcessor(EnergyProcessor):
         # For logic: see data_sources.md & ons/mappings.py
         by_mode = self.entity_def.map(df_ege[MODE_COL])
         by_mode = by_mode.fillna(self.STAC_DEFAULTS["entity_type"])  # EGEs w/o values
-        located_portfolio_mask = (by_mode == "portfolio") & df_ege["lat"].notna()
-        fields["entity_type"] = by_mode.mask(located_portfolio_mask, "facility")
+        located_aggregate_mask = (by_mode == "aggregate") & df_ege["lat"].notna()
+        fields["entity_type"] = by_mode.mask(located_aggregate_mask, "facility")
 
         # find "facilities" that are actually "group" (part of same fac) & the facility_name
         facilities = df_ege[by_mode == "facility"].reset_index()

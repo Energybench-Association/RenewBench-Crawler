@@ -539,7 +539,8 @@ Energy extension:
       (micro and mini distributed generation, i.e. small distributed PV, grouped per area).
       It is unclear how these get their values.
 - `entity_type`:
-  - `'portfolio'` for single EGEs never; for EGE groups per default.
+  - `'aggregate'` for single EGEs never; for EGE groups per default (assets reported
+    together, without an owner in common known, so not a `'portfolio'`).
   - `'facility'` for single EGEs per default; for EGE groups if a single location was found
     for it.
   - `'group'` (with `energy:facility_name`) for single EGEs that belong to one facility

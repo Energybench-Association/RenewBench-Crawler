@@ -12,14 +12,20 @@ from rbc.utils.errors import DataStructureError
     "fuels, expected",
     [
         ([("coal", None)], ("coal", None, None)),
-        ([("hydro", "reservoir")], ("hydro", "reservoir", None)),
-        ([("gas", "lng"), ("gas", None)], ("gas", "lng", None)),
-        ([("gas", "lng"), ("gas", "lpg")], ("gas", None, None)),
-        ([("gas", "lng"), ("oil", "diesel")], ("hybrid", None, ["gas", "oil"])),
+        ([("hydro", "reservoir")], ("hydro", ["reservoir"], None)),
+        ([("gas", "lng"), ("gas", None)], ("gas", ["lng"], None)),
+        ([("gas", "lpg"), ("gas", "lng")], ("gas", ["lng", "lpg"], None)),
+        ([("coal", None), ("oil", None)], ("hybrid", None, ["coal", "oil"])),
+        (
+            [("gas", "lng"), ("oil", "diesel"), ("gas", None)],
+            ("hybrid", ["diesel", "lng"], ["gas", "oil"]),
+        ),
     ],
 )
 def test_combine(fuels: list[tuple], expected: tuple) -> None:
     """Happy path: one fuel type is the EGE's, several make a hybrid listing them.
+
+    The subtypes are all of its fuels' (also a hybrid's), none if none has one.
 
     Args:
         fuels (list[tuple]): An EGE's STAC (fuel_type, fuel_subtype) rows.
@@ -105,18 +111,18 @@ def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
     assert out.fillna("-").to_dict(orient="index") == {
         "op-1": {
             "fuel_type": "biomass",
-            "fuel_subtype": "chp",
+            "fuel_subtype": ["chp"],
             "hybrid_fuel_types": "-",
         },
         "op-5": {"fuel_type": "coal", "fuel_subtype": "-", "hybrid_fuel_types": "-"},
         "op-6": {
             "fuel_type": "hybrid",
-            "fuel_subtype": "-",
+            "fuel_subtype": ["diesel"],
             "hybrid_fuel_types": ["coal", "oil"],
         },
         "op-7": {
             "fuel_type": "hybrid",
-            "fuel_subtype": "-",
+            "fuel_subtype": ["pv"],
             "hybrid_fuel_types": ["solar", "wind"],
         },
     }

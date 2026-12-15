@@ -22,7 +22,7 @@ from rbc.energy.utils.stac.base import FieldDefiner
 
 # Set: energy:entity_type values STAC Items may be defined as
 ENTITY_TYPES = frozenset(
-    {"unit", "group", "facility", "portfolio", "region", "unknown"}
+    {"unit", "group", "facility", "portfolio", "aggregate", "region", "unknown"}
 )
 
 UNIT_TOKENS = frozenset(NORM_GENERIC_UNIT_TOKENS)  # e.g. "bloco"=never in facility_name
