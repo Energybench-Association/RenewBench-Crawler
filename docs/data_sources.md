@@ -22,6 +22,7 @@ RenewBench-Crawler package.
 | **New<br>Zealand**       | EAT      | downloader &check;                      | 30 min; per plant        | public            | [Website / Data hosting](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)                                                                                                                                                                                                    |
 | **Japan**                | REI      | downloader &check;                      | hourly; per region       | public            | [Website](https://www.renewable-ei.org/en/activities/statistics/20200619.php), [Dashboard](https://www.renewable-ei.org/en/statistics/electricity/#demand),<br> [Example JSON for 2020](https://www.renewable-ei.org/en/statistics/electricity/data/2020/power-data.json)                                              |
 | **Taiwan**               | Taipower | downloader &check;                      | 10 min; per plant        | public            | [Website](https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_e.html), [JSON](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json),<br> [Example parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)              |
+| **Great<br>Britain**     | Elexon   | downloader &check;<br>processor &check; | 30 min; per BM unit      | public            | [BMRS](https://bmrs.elexon.co.uk/), [API docs (B1610)](https://bmrs.elexon.co.uk/api-documentation/endpoint/datasets/B1610)                                                                                                                                                                                            |
 
 ### Data Source Details
 
@@ -737,6 +738,110 @@ Energy extension:
   `remark_xi` – numbers referring to specific Taipower remarks wherever necessary
 
   `additional_3` – additional remarks field
+
+</details>
+
+<details>
+<summary><b>Elexon (Great Britain)</b></summary>
+
+**Access**
+- Platform: [Elexon Insights Solution (BMRS)](https://bmrs.elexon.co.uk/)
+- Docs: [B1610 endpoint](https://bmrs.elexon.co.uk/api-documentation/endpoint/datasets/B1610),
+  [B1610 stream endpoint](https://bmrs.elexon.co.uk/api-documentation/endpoint/datasets/B1610/stream),
+  [BM unit reference list](https://bmrs.elexon.co.uk/api-documentation/endpoint/reference/bmunits/all)
+- Requirements: public, no authentication needed
+- License: [BMRS data licence](https://www.elexon.co.uk/bsc/data/balancing-mechanism-reporting-agent/copyright-licence-bmrs-data/)
+  (copy, publish, adapt and exploit incl. commercially; attribution "Contains BMRS data ©
+  Elexon Limited copyright and database right [year]" with a link to the licence; no
+  suggestion of official status or endorsement; no misrepresentation)
+
+**Download & data structure**
+- Dataset: B1610 "Actual Generation Output Per Generation Unit", the metered volume of
+  every Balancing Mechanism (BM) unit per settlement period
+- Spatial resolution: per BM unit (generating units, but also supplier, virtual lead party
+  and interconnector users' units: all are kept)
+- Temporal resolution: 30 min (settlement periods)
+- Available data timespan: 2019-02-01 to now (none before; checked 2026-12)
+- Revisions: published ~5 working days after the day from the Interim Information run
+  (`II`), then replaced by each later settlement run (`SF`, `R1`, `R2`, `R3`, `RF`, `DF`).
+  The API serves **only the latest run** per BM unit and period (checked 2026-12: e.g.
+  `II` for days of the last weeks, `R1`-`R3` within a year, `RF` from ~14 months back,
+  `DF` for older ones), never two runs of one period.
+- Downloading: the stream endpoint filters `settlementDateFrom`/`settlementDateTo` by the
+  half-hours' **UTC start**, both ends included (not by the settlement day). Each GB local
+  day is asked for from its first to its last half-hour in UTC. Only **final** days are
+  saved (all rows of `RF` or `DF`): others stay pending in the checkpoint and are tried
+  again in the next run.
+- Files saved as **raw**: 1 `.csv` per settlement day (GB local day) in `30min/`, and
+  Elexon's current BM unit list as `bmunits/bmunits_<download date>.csv`
+- Columns saved as **raw**:
+
+  `dataset` – always `B1610`
+
+  `psrType` – always `Generation`
+
+  `bmUnit` – Elexon's BM unit ID (e.g. `T_ABRBO-1`, `E_ABERDARE`, `2__AALAB000`)
+
+  `nationalGridBmUnitId` – National Grid's BM unit ID (e.g. `ABRBO-1`), missing for many
+
+  `settlementDate` – settlement day, GB local (`YYYY-MM-DD`)
+
+  `settlementPeriod` – half-hour of the settlement day: 1 to 48 (46 on the spring, 50 on
+  the autumn DST change day)
+
+  `halfHourEndTime` – timestamp end (!) in UTC naive ISO 8601 (`YYYY-MM-DDTHH:MM:SS`)
+
+  `settlementRunType` – settlement run the value comes from (s. revisions)
+
+  `publishTime` – publication time in UTC; only for data published from November 2026,
+  missing before
+
+  `quantity` – metered volume in the half-hour (MWh); negative = net import/consumption
+
+> **PLEASE NOTE:**
+>
+> The times are stored in an End-of-Interval format that will require conversion!
+
+**Processing** (`python -m scripts.energy.elexon_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Coordinates: Elexon gives none, so all EGEs go through
+  [coordinate finding](coordinate_finding.md), by the BM unit list's name (`bmUnitName`),
+  else the National Grid ID, else the Elexon ID, checked by its `fuelType`.
+- Mappings ([`rbc/energy/elexon/mappings.py`](../rbc/energy/elexon/mappings.py)), from the
+  latest BM unit list (only units registered today: older units get none):
+  - BM unit type: `bmUnitType` to `ENTITY_TYPES_TO_STAC` and `MEASUREMENT_TYPES_TO_STAC`.
+  - fuel: `fuelType` to `FUELS_TO_STAC`.
+
+  A type without a mapping stops processing.
+
+Columns:
+- IDs: `elexon-<bmUnit>` (lowercase, dashes, e.g. `elexon-t-abrbo-1`).
+- Values: `quantity` × 2, i.e. the half-hour's average power in MW. Only rows of final
+  runs (`RF`, `DF`); others are kept out in
+  `<dst_dir_proc>/review/non_final_run_rows_<tres>.csv`.
+- Time: the half-hour's UTC start (`halfHourEndTime` − 30 min), checked against the
+  settlement day's local midnight + (`settlementPeriod` − 1) × 30 min (checked on the DST
+  change days 2024-03-31 and 2024-10-27).
+
+**STAC**
+
+General:
+- `license`: `'proprietary'` (Elexon's own licence, no SPDX ID), linked; the description
+  and citation carry the licence's attribution statement.
+
+Energy extension:
+- `entity_ids`: `bmUnit` (`elexon`), `nationalGridBmUnit` (`national_grid`) and `eic`
+  (`eic`) from the BM unit list.
+- `entity_type`: by `bmUnitType`: `'unit'` for transmission (`T`) and embedded (`E`)
+  units, `'portfolio'` for supplier (`G`, `S`) and virtual lead party (`V`) units,
+  `'unknown'` for interconnector users' units (`I`) and units not in the list.
+- `measurement_type`: `'net_output'` for `T` and `E` units (metered volume at the unit's
+  boundary point, export minus import), `'unknown'` for all others.
+- `fuel_type`: by `fuelType` (no subtypes; wind not split into on-/offshore); pumped
+  storage (`PS`) = `'storage'`, interconnectors (`INT…`), `OTHER` and units without one
+  = `'unknown'`.
+- `operator`: `leadPartyName`; `generation_capacity`: `generationCapacity` (MW).
 
 </details>
 

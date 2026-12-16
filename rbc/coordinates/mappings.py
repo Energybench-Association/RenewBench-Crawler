@@ -9,6 +9,7 @@ from typing import Literal, NotRequired, TypedDict
 
 from rbc.energy.cen.mappings import EGE_NAME_TRANSLATIONS as CEN_NAME_TRANSLATIONS
 from rbc.energy.cen.mappings import FUELTYPE_MAPPING as CEN_FUEL_MAPPINGS
+from rbc.energy.elexon.mappings import FUELTYPE_MAPPING as ELEXON_FUEL_MAPPINGS
 from rbc.energy.entsoe.mappings import EGE_NAME_TRANSLATIONS as ENTSOE_NAME_TRANSLATIONS
 from rbc.energy.entsoe.mappings import FUELTYPE_CODE_MAPPINGS as ENTSOE_FUEL_MAPPINGS
 from rbc.energy.ons.mappings import EGE_NAME_TRANSLATIONS as ONS_NAME_TRANSLATIONS
@@ -98,6 +99,15 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
         code_col="respondent",
         fuel_col="fueltype",
         name_matchable=False,  # a respondent is the operating company, not an EGE
+    ),
+    "elexon": OperatorInfo(
+        country="Great Britain",
+        name_col="nationalGridBmUnitId",  # names to match by: s. ElexonProcessor
+        name_str_style="code",  # mostly IDs, e.g. 'ABRBO-1'
+        code_col="bmUnit",
+        fuel_col="fuelType",  # from Elexon's BM unit list, s. ElexonProcessor
+        fuel_mapping=ELEXON_FUEL_MAPPINGS,
+        name_matchable=True,
     ),
     "entsoe": OperatorInfo(
         country="Europe",
