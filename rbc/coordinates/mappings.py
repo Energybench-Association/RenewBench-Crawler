@@ -13,6 +13,8 @@ from rbc.energy.entsoe.mappings import EGE_NAME_TRANSLATIONS as ENTSOE_NAME_TRAN
 from rbc.energy.entsoe.mappings import FUELTYPE_CODE_MAPPINGS as ENTSOE_FUEL_MAPPINGS
 from rbc.energy.ons.mappings import EGE_NAME_TRANSLATIONS as ONS_NAME_TRANSLATIONS
 from rbc.energy.ons.mappings import FUELTYPE_MAPPING as ONS_FUEL_MAPPINGS
+from rbc.energy.rte.mappings import EGE_NAME_TRANSLATIONS as RTE_NAME_TRANSLATIONS
+from rbc.energy.rte.mappings import FUELTYPE_MAPPING as RTE_FUEL_MAPPINGS
 
 
 # ---------------------------------------------------------------------------
@@ -137,6 +139,17 @@ OPERATOR_METADATA: dict[str, OperatorInfo] = {
         country="Japan",
         name_col="",
         name_matchable=False,  # reported per prefecture, never per EGE
+    ),
+    "rte": OperatorInfo(
+        country="France",
+        name_col="name",
+        name_str_style="code",  # ENTSO-E's unit names, e.g. 'BLAYAIS 1', 'CPCU-StOuen-GP'
+        name_mapping=RTE_NAME_TRANSLATIONS,
+        code_col="eic_code",
+        fuel_col="production_type",
+        fuel_mapping=RTE_FUEL_MAPPINGS,
+        pipeline="entsoe",  # its units' EIC codes match ENTSO-E's directory, GEM and PPM
+        name_matchable=True,
     ),
     "taipower": OperatorInfo(  # todo: check if other name_str_style def required
         country="Taiwan",
