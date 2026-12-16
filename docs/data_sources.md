@@ -22,6 +22,7 @@ RenewBench-Crawler package.
 | **New<br>Zealand**       | EAT      | downloader &check;                      | 30 min; per plant        | public            | [Website / Data hosting](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)                                                                                                                                                                                                    |
 | **Japan**                | REI      | downloader &check;                      | hourly; per region       | public            | [Website](https://www.renewable-ei.org/en/activities/statistics/20200619.php), [Dashboard](https://www.renewable-ei.org/en/statistics/electricity/#demand),<br> [Example JSON for 2020](https://www.renewable-ei.org/en/statistics/electricity/data/2020/power-data.json)                                              |
 | **Taiwan**               | Taipower | downloader &check;                      | 10 min; per plant        | public            | [Website](https://www.taipower.com.tw/d006/loadGraph/loadGraph/genshx_e.html), [JSON](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json),<br> [Example parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)              |
+| **France**               | RTE      | downloader &check;<br>processor &check; | hourly; per unit         | OAuth 2.0 (free)  | [API catalogue](https://data.rte-france.com/catalog/-/api/generation/Actual-Generation/v1.1), [User guide](https://data.rte-france.com/catalog/-/api/doc/user-guide/Actual+Generation/1.1),<br> [Terms of use](https://data.rte-france.com/cgu) |
 
 ### Data Source Details
 
@@ -737,6 +738,115 @@ Energy extension:
   `remark_xi` – numbers referring to specific Taipower remarks wherever necessary
 
   `additional_3` – additional remarks field
+
+</details>
+
+
+<details>
+<summary><b>RTE (France)</b></summary>
+
+**Access**
+- Website: [RTE Data portal](https://data.rte-france.com), API "Actual Generation" (v1),
+  resource `actual_generations_per_unit`
+  ([catalogue](https://data.rte-france.com/catalog/-/api/generation/Actual-Generation/v1.1),
+  [user guide v1.3](https://data.rte-france.com/catalog/-/api/doc/user-guide/Actual+Generation/1.1))
+- Requirements: a free account on the Data portal, and an application ("Mes applications")
+  subscribed to the API ("Abonnez-vous à l'API"). The application's base64
+  `client_id:client_secret` (the portal copies it as such) is the config's `access.api_key`:
+  - token: `POST https://digital.iservices.rte-france.com/token/oauth/` with
+    `Authorization: Basic <api_key>` (OAuth 2.0 client credentials), valid for 3600 s
+  - data: `GET https://digital.iservices.rte-france.com/open_api/actual_generation/v1/actual_generations_per_unit?start_date=...&end_date=...`
+    with `Authorization: Bearer <token>`
+- License: no standard license. RTE's [terms of use](https://data.rte-france.com/cgu)
+  (art. 9) make data reachable with a self-created account "public" and allow its reuse
+  naming the source, but forbid modifying or distorting the portals' content. Not to be
+  confused with RTE's openly licensed éCO2mix data.
+- Request limits: at most 7 local calendar days per request (`ACTUALGEN_PERUNIT_F03`
+  beyond, also for 7 days and an hour), at least one day (`_F05`), `end_date` at most
+  tomorrow (`_F04`), answers up to 7 MB (HTTP 413 beyond; a week of all units is ~3.5
+  MB). Dates in any UTC offset (`+01:00`, `Z`). No rate limit seen with 4 parallel
+  requests (all ~870 requests from 2011-12 to 2026-05 in a few minutes), but RTE
+  answered HTTP 403 ("not authorised", per the user guide meant for a missing
+  subscription) for 2 valid requests that succeeded when sent again: the downloader
+  sends a 403 again after 30, 60 and 120 s (`FORBIDDEN_WAITS`), then stops the run.
+
+**Download & data structure**
+- Spatial resolution: per generating unit ("groupe de production"), identified by its
+  EIC code: 137 to 153 units per month (139 in 2011-12, 151 in 2025-12). Production
+  types: nuclear, pumped storage, gas, oil, hard coal, hydro reservoir and run-of-river
+  throughout; biomass from 2017-08, offshore wind from 2023-03, batteries
+  (`ENERGY_STORAGE`) from 2024-04, and `OTHER` (one unit, CERNAY, -241 to 239 MW) from
+  2026-03 (checked all months up to 2026-05). No unit changed its type.
+- Temporal resolution: hourly (all years checked: 2011-2026)
+- Available data timespan: 2011-12-13 to now (as the user guide states; requests for
+  2011-12-12 and earlier answer no units). Values are published about an hour late (H+1,
+  from telemetry), then revised for months (`updated_date` up to 177 days after the hour,
+  seen for 2026-03-29), and RTE serves only the latest version. Months ending less than
+  6 months ago are so left for a later run (`PUBLICATION_LAG`).
+- Values: **net** generation injected into the grid in MW, as the user guide defines it;
+  units not generating can be slightly negative (own consumption), pumped storage and
+  batteries negative when charging. Whole MW, with decimals in most months (e.g.
+  `-1.5`, `157.4`).
+- Time: `start_date`/`end_date` are French local time with its UTC offset
+  (`2025-10-26T02:00:00+01:00`), the interval's start and end. Around DST changes:
+  - clocks set forward: one interval `01:00+01:00` to `03:00+02:00` (one real hour), so
+    23 per day.
+  - clocks set back: the first `02:00+02:00` to `03:00+02:00` has **no** value (00:00 to
+    01:00 UTC), so 24 per day instead of 25 (seen on 2015-10-25, 2025-10-26 and
+    2026-10-25).
+- Files saved as **raw**: 1 `.csv` per local month (`Europe/Paris`), every unit's hours
+  (one request per span of at most 7 days)
+- Columns saved as **raw** (one row per unit and hour, as RTE reports them):
+
+  `eic_code` - the unit's EIC code (ENTSO-E's ID of the generation unit, e.g. `17W100P100P00016`)
+
+  `name` - the unit's name (e.g. `BLAYAIS 1`)
+
+  `production_type` - its production type (ENTSO-E's, spelled out: `NUCLEAR`, `FOSSIL_GAS`,
+  `HYDRO_PUMPED_STORAGE`, ...; also `ENERGY_STORAGE` and `OTHER`, missing from the user
+  guide's list).
+  RTE gives it per unit, not per value as the user guide says.
+
+  `start_date`, `end_date` - the hour's start and end in local time with UTC offset
+
+  `updated_date` - when RTE last updated the value
+
+  `value` - net generation in MW (the hour's average)
+
+**Processing** (`python -m scripts.energy.rte_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Coordinates: RTE has no registry, so all units go through
+  [coordinate finding](coordinate_finding.md), with ENTSO-E's pipeline: by the units' EIC
+  codes in ENTSO-E's EIC directory, GEM and powerplantmatching first, then by name (French
+  name words translated as for ENTSO-E's French units).
+- Mappings ([`rbc/energy/rte/mappings.py`](../rbc/energy/rte/mappings.py)):
+  - fuel: `production_type` to `FUELS_TO_STAC`. Pumped storage and batteries are
+    `'storage'`, `OTHER` is `'unknown'`. A production type without a mapping stops
+    processing, to be classified first.
+
+Columns:
+- IDs: `rte-<eic_code>` (lowercase).
+- Values: `value` as reported (MW), negative ones included. Missing values stay missing.
+- Time: `start_date` in UTC by its UTC offset. The autumn hour RTE gives no value for stays
+  missing.
+
+**STAC**
+
+General:
+- `license`: `'proprietary'`, linking RTE's [terms of use](https://data.rte-france.com/cgu)
+  (public data, reuse naming RTE as the source). The description states that the values
+  are unchanged, only reformatted.
+- `processing:lineage`: the changes made to RTE's data.
+
+Energy extension:
+- `entity_ids`: `eic_code` as both `rte` and `eic` (as SMARD's units name theirs), so the
+  units can be joined with other sources' ENTSO-E units.
+- `entity_type`: `'unit'` (a generating unit).
+- `measurement_type`: `'net_output'` (net generation injected into the grid, s. above).
+- `fuel_type`/`fuel_subtype`: using defined mapping, of the unit's latest
+  `production_type` (a converted unit, e.g. coal to biomass, is no hybrid).
+- RTE gives no operator, capacity or status: these stay empty.
 
 </details>
 
