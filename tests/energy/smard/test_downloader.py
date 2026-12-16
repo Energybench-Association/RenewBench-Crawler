@@ -352,7 +352,8 @@ def test_metadata_values_that_arent_keys_stay(tmp_path: Path) -> None:
         patch.object(SmardDownloader, "_get_json", side_effect=fake),
     ):
         dl = SmardDownloader(output_path=tmp_path, years=[2025], resume=False)
-    assert dl.units["chp"].tolist() == [None, "Ja"]
+    assert pd.isna(dl.units["chp"].iloc[0])
+    assert dl.units["chp"].iloc[1] == "Ja"
 
 
 def test_metadata_without_series_raises(tmp_path: Path) -> None:
