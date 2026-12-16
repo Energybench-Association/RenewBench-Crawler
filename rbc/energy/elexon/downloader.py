@@ -91,10 +91,6 @@ class ElexonDownloader(EnergyDownloader):
 
         dates = [d for d in self._get_date_list() if d >= MIN_DATE]
         tasks = [DownloadTask(date=d, temporal_resolution=TRES) for d in dates]
-        if not tasks:
-            logger.warning(f"No settlement days from {MIN_DATE} in years {self.years}.")
-            return
-
         logger.info(
             f"Downloading tasks: {tasks[0].identifier} --- {tasks[-1].identifier}"
         )

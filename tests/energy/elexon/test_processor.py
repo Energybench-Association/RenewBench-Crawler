@@ -111,6 +111,20 @@ def test_missing_bm_unit_list_raises(tmp_path: Path) -> None:
         _make_proc(Path(tmp_path, "raw", "elexon"), tmp_path)
 
 
+def test_bm_unit_list_missing_columns_raises(tmp_path: Path) -> None:
+    """Failure path: a list without a column the processor uses can't be loaded.
+
+    Args:
+        tmp_path (Path): Pytest-provided temporary directory.
+    """
+    raw = Path(tmp_path, "raw", "elexon")
+    Path(raw, BM_UNITS_DIR).mkdir(parents=True)
+    path = Path(raw, BM_UNITS_DIR, "bmunits_2026-12-15.csv")
+    BM_UNITS.drop(columns=["fuelType"]).to_csv(path, index=False)
+    with pytest.raises(DataStructureError, match="fuelType"):
+        _make_proc(raw, tmp_path)
+
+
 def test_names_and_fuels_to_match_by(proc: ElexonProcessor) -> None:
     """Happy path: the list's name, else National Grid's ID, else Elexon's ID.
 

@@ -220,6 +220,7 @@ def test_final_day_is_saved(downloader: ElexonDownloader, task: DownloadTask) ->
         (get_rows("2024-10-27", ["XX"]), "Unknown settlement run types"),
         (get_rows("2024-10-28", ["RF"]), "other settlement days"),
         ([{"settlementRunType": "RF"}], "Missing columns"),
+        ([{"dataset": "B1610"}], "Missing column 'settlementRunType'"),
     ],
 )
 def test_structure_changes_raise(
