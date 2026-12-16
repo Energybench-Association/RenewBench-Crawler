@@ -45,6 +45,10 @@ def source_configs(tmp_path: Path) -> dict:
         "ieso": {"paths": {"dst_dir_raw": str(Path(tmp_path, "ieso"))}},
         "ons": {"paths": {"dst_dir_raw": str(Path(tmp_path, "ons"))}},
         "rei": {"paths": {"dst_dir_raw": str(Path(tmp_path, "rei"))}},
+        "rte": {
+            "paths": {"dst_dir_raw": str(Path(tmp_path, "rte"))},
+            "access": {"api_key": "token"},
+        },
         "barra2": {
             "paths": {"dst_dir_raw": str(Path(tmp_path, "barra2"))},
         },

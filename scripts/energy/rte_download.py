@@ -1,0 +1,76 @@
+#!/usr/bin/env python
+"""RTE DATA DOWNLOAD SCRIPT.
+
+Download per-unit generation data from RTE's Actual Generation API for France.
+"""
+
+from argparse import ArgumentParser, Namespace
+from datetime import datetime
+from pprint import pformat
+
+from loguru import logger
+
+from rbc.config.loader import load_config, parse_key_value_pairs
+from rbc.energy.rte import RteDownloader
+from rbc.energy.rte.downloader import MIN_YEAR
+from rbc.utils.logs import setup_logging
+
+SOURCE = "rte"
+
+
+def parse_arguments() -> Namespace:
+    """Parse command line arguments.
+
+    Returns:
+        argparse.Namespace: Namespace parsed command line arguments.
+    """
+    parser = ArgumentParser(prog="RTE data download")
+    parser.add_argument(
+        "-y",
+        "--years",
+        nargs="+",
+        type=int,
+        default=list(range(MIN_YEAR, datetime.now().year + 1)),  # available years
+        help=f"Years to download. Example: -y 2020 2021. "
+        f"Default: {list(range(MIN_YEAR, datetime.now().year + 1))}",
+    )
+    parser.add_argument(
+        "--no-resume",
+        dest="resume",
+        action="store_false",
+        help="Do not resume download from a previous checkpoint.",
+    )
+    parser.set_defaults(resume=True)
+    parser.add_argument(
+        "-o",
+        "--cfg_options",
+        action="append",
+        help="Override YAML config values (supports nested keys). "
+        "Example: -o paths.dst_dir_raw=/your/path/ -o "
+        "access.api_key=YOUR-BASE64-CLIENT-ID-AND-SECRET",
+    )
+    return parser.parse_args()
+
+
+def main() -> None:
+    """Coordinating RTE data download."""
+    args = parse_arguments()
+    overrides = parse_key_value_pairs(args.cfg_options) if args.cfg_options else None
+
+    cfg = load_config(source=SOURCE, overrides=overrides)
+    setup_logging(output_dir=cfg.paths.dst_dir_raw)
+    logger.info(f"Flags for download:\n{pformat(vars(args), sort_dicts=False)}")
+    shown = cfg.model_dump(exclude={"access"})  # never log the access key
+    logger.info(f"Config schema for download:\n{pformat(shown, sort_dicts=False)}")
+
+    downloader = RteDownloader(
+        api_key=cfg.access.api_key,
+        output_path=cfg.paths.dst_dir_raw,
+        years=args.years,
+        resume=args.resume,
+    )
+    downloader.download_data()
+
+
+if __name__ == "__main__":
+    main()

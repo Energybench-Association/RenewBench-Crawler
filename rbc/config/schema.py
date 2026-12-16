@@ -274,6 +274,21 @@ class ReiConfig(PathValidation, BaseModel):
     paths: Paths
 
 
+class RteConfig(PathValidation, AccessValidation, BaseModel):
+    """Configuration schema for the RTE energy data source.
+
+    Attributes:
+        source (Literal): Name of the data source.
+        paths (Paths): Paths pydantic model for paths.
+        access (AccessAPI): Access pydantic model for access settings: the RTE Data
+            portal application's base64 'client_id:client_secret' as `api_key`.
+    """
+
+    source: Literal["rte"] = "rte"
+    paths: Paths
+    access: AccessAPI
+
+
 # ----------------------------------
 # Per-source schemas - WEATHER
 # ----------------------------------
@@ -449,6 +464,7 @@ SCHEMA_REGISTRY: dict[str, Type[BaseModel]] = {
     "ieso": IesoConfig,
     "ons": OnsConfig,
     "rei": ReiConfig,
+    "rte": RteConfig,
     "barra2": Barra2Config,
     "era5": Era5Config,
     "icon_dream_eu": IconDreamEuConfig,
