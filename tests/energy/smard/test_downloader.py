@@ -1,6 +1,7 @@
 # tests/energy/smard/test_downloader.py
 """Tests for SMARD energy data downloader."""
 
+import copy
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -23,7 +24,7 @@ MARCH = int(
     pd.Timestamp("2025-02-28 23:00", tz="UTC").timestamp() * 1000
 )  # 03-01 00:00
 
-METADATA = {
+METADATA: dict[str, Any] = {
     "meta_data": {"version": 1},
     "plants": [
         {
@@ -323,3 +324,63 @@ def test_refused_connections_are_waited_out(tmp_path: Path) -> None:
         session.get.side_effect = [refused] * (smard.MAX_REFUSALS + 1)
         with pytest.raises(requests.exceptions.ConnectionError):
             dl._get_json("url")
+
+
+def test_nothing_published_yet_downloads_nothing(downloader: SmardDownloader) -> None:
+    """Happy path: a year whose months are all still unpublished starts no task.
+
+    Args:
+        downloader (SmardDownloader): The downloader.
+    """
+    downloader.today = pd.Timestamp("2025-01-10")
+    with patch.object(downloader, "_threading_wrapper") as wrapper:
+        downloader.download_data()
+    wrapper.assert_not_called()
+
+
+def test_metadata_values_that_arent_keys_stay(tmp_path: Path) -> None:
+    """Happy path: a value that isn't a translation key (e.g. None) is kept as is.
+
+    Args:
+        tmp_path (Path): Path to the temporary directory.
+    """
+    metadata = copy.deepcopy(METADATA)
+    metadata["plants"][0]["blocks"][0]["chp"] = None
+    fake = FakeSmard({smard.METADATA_URL: metadata})
+    with (
+        patch.object(smard.requests, "Session", return_value=MagicMock()),
+        patch.object(SmardDownloader, "_get_json", side_effect=fake),
+    ):
+        dl = SmardDownloader(output_path=tmp_path, years=[2025], resume=False)
+    assert dl.units["chp"].tolist() == [None, "Ja"]
+
+
+def test_metadata_without_series_raises(tmp_path: Path) -> None:
+    """Failure path: metadata without any block that has a series stops the run.
+
+    Args:
+        tmp_path (Path): Path to the temporary directory.
+    """
+    metadata = copy.deepcopy(METADATA)
+    metadata["plants"][0]["blocks"] = metadata["plants"][0]["blocks"][2:]
+    fake = FakeSmard({smard.METADATA_URL: metadata})
+    with (
+        patch.object(smard.requests, "Session", return_value=MagicMock()),
+        patch.object(SmardDownloader, "_get_json", side_effect=fake),
+        pytest.raises(DataStructureError, match="no unit with a series"),
+    ):
+        SmardDownloader(output_path=tmp_path, years=[2025], resume=False)
+
+
+def test_index_structure_change_raises(
+    downloader: SmardDownloader, fake: FakeSmard
+) -> None:
+    """Failure path: an index without SMARD's 'timestamps' stops the run.
+
+    Args:
+        downloader (SmardDownloader): The downloader.
+        fake (FakeSmard): The files.
+    """
+    fake.files[_url("index_hour.json")] = {"stamps": []}
+    with pytest.raises(DataStructureError, match="index structure"):
+        downloader._get_task_data(DownloadTask(date="2025-03"))

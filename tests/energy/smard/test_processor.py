@@ -2,7 +2,7 @@
 """Tests for the SMARD processor's operator-specific steps (the shared ones: s. utils)."""
 
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
@@ -14,6 +14,7 @@ from rbc.coordinates.mappings import (
     SYSOP_REGION_COL,
 )
 from rbc.energy.smard.processor import SmardProcessor
+from rbc.energy.utils.processing import EnergyProcessor
 from rbc.utils.errors import DataStructureError
 from rbc.utils.io import write_df_to_csv
 
@@ -251,3 +252,46 @@ def test_own_ids(proc: SmardProcessor) -> None:
     assert ids["eic"].iloc[0] == "11WD8XXXX0000001"
     assert ids["mastr"].iloc[0] == "SEE000000000001"
     assert ids["eic"].isna().tolist() == ids["mastr"].isna().tolist() == [False, True]
+
+
+def test_run_keeps_its_files_and_starts_afresh(proc: SmardProcessor) -> None:
+    """Happy path: a run's files are kept, the last run's generation forgotten.
+
+    Args:
+        proc (SmardProcessor): The processor.
+    """
+    proc._last_generating, proc._last_period = {"smard-1": "2025-03"}, "2025-03"
+    run = MagicMock(files=(Path("2025-04.csv"),))
+    with patch.object(EnergyProcessor, "_process_run") as base:
+        proc._process_run(run)
+
+    base.assert_called_once_with(run)
+    assert proc._run_files == run.files
+    assert (proc._last_generating, proc._last_period) == ({}, None)
+
+
+def test_clean_file_keeps_known_rows(proc: SmardProcessor) -> None:
+    """Happy path: rows with known statuses and agreeing blocks stay unchanged.
+
+    Args:
+        proc (SmardProcessor): The processor.
+    """
+    df = _blocks()
+    out, review = proc._clean_file(df, "2025-03")
+    assert out is df
+    assert review == {}
+
+
+def test_blocks_with_different_statuses_leave_it_unknown(
+    proc: SmardProcessor,
+) -> None:
+    """Happy path: a series whose blocks disagree on status gets none.
+
+    Args:
+        proc (SmardProcessor): The processor.
+    """
+    proc._last_period = "2025-03"
+    df = _blocks(status=["In Betrieb", "endgültig stillgelegt 2024", "In Betrieb"])
+    statuses = proc._get_statuses(df)
+    assert pd.isna(statuses["smard-6160"])
+    assert statuses["smard-2"] == "active"
