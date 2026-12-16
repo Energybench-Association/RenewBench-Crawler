@@ -262,6 +262,18 @@ class OnsConfig(PathValidation, BaseModel):
     paths: Paths
 
 
+class SmardConfig(PathValidation, BaseModel):
+    """Configuration schema for the SMARD energy data source.
+
+    Attributes:
+        source (Literal): Name of the data source.
+        paths (Paths): Paths pydantic model for paths.
+    """
+
+    source: Literal["smard"] = "smard"
+    paths: Paths
+
+
 class ReiConfig(PathValidation, BaseModel):
     """Configuration schema for the REI energy data source.
 
@@ -449,6 +461,7 @@ SCHEMA_REGISTRY: dict[str, Type[BaseModel]] = {
     "ieso": IesoConfig,
     "ons": OnsConfig,
     "rei": ReiConfig,
+    "smard": SmardConfig,
     "barra2": Barra2Config,
     "era5": Era5Config,
     "icon_dream_eu": IconDreamEuConfig,
