@@ -81,9 +81,10 @@ ERA5 = WeatherDatasetInfo(
     citation=(
         "Hersbach, H. et al. (2020): The ERA5 global reanalysis. Quarterly Journal of "
         "the Royal Meteorological Society 146(730), 1999-2049, doi:10.1002/qj.3803. Data "
-        "from the Copernicus Climate Change Service (C3S) Climate Data Store, "
-        "doi:10.24381/cds.adbb2d47. Remapped and published by the EnergyBench "
-        "Association, https://www.energybench.org."
+        "from the Copernicus Climate Change Service (C3S) Climate Data Store: single "
+        "levels doi:10.24381/cds.adbb2d47, pressure levels doi:10.24381/cds.bd0915c6, "
+        "model levels doi:10.24381/cds.143582cf. Remapped and published by the "
+        "EnergyBench Association, https://www.energybench.org."
     ),
     lineage=_lineage("regular lat/lon grid of 0.25 degrees (about 31 km)"),
     values="{Tres_verbose} reanalysis fields",
