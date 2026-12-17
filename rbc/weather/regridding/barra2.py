@@ -4,6 +4,7 @@ HEALPix regridder for BARRA2 reanalysis data (regional lat-lon, R2/C2/C2_20min).
 """
 
 import re
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -11,7 +12,10 @@ import xarray as xr
 
 from rbc.weather.barra.mappings import MODEL_CONFIG, VARIABLE_TO_SHORT_PARAM
 from rbc.weather.regridding.base import GridRegridder
-from rbc.weather.regridding.regional import build_regional_healpix_pyramid
+from rbc.weather.regridding.regional import (
+    build_regional_healpix_pyramid,
+    cells_from_weights,
+)
 from rbc.weather.utils import raw_data_dir
 
 # Reverse of barra/mappings.py's own short-code -> canonical mapping. Usable
@@ -299,6 +303,17 @@ class Barra2Regridder(GridRegridder):
         return build_regional_healpix_pyramid(
             ds, weights, max_level=self.max_level, min_level=self.min_level
         )
+
+    def covered_cells(self, levels: Iterable[int]) -> dict[int, np.ndarray]:
+        """Return only the cells BARRA2's domain touches, from the weight file.
+
+        Args:
+            levels (Iterable[int]): HEALPix levels to describe.
+
+        Returns:
+            dict[int, np.ndarray]: Ascending cell IDs per level.
+        """
+        return cells_from_weights(self._resolve_weights(), levels)
 
     def _variable_mapping(self) -> dict[str, str]:
         """Return the native-to-canonical variable name mapping for BARRA2.

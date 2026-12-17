@@ -5,6 +5,7 @@ Compact-cell weight application and coarsening for non-global sources
 `apply_weight_file()` assumes a full-global target size.
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import grid_doctor.remap as _gd_remap
@@ -13,6 +14,66 @@ import grid_doctor.select as _gd_select
 import numpy as np
 import xarray as xr
 from scipy.sparse import coo_matrix
+
+# What share of a parent's four children must carry a value for the parent to get one.
+# Zero, so a parent is the mean of whatever children it has: grid-doctor's own default
+# of 0.5 eats the coarse levels of a regional source from the domain edge inward (on
+# BARRA2 R2, half of level 0), and `min_level` is the level every source is meant to be
+# comparable on. A cell at the edge therefore holds the mean of its covered part.
+MIN_VALID_FRACTION = 0.0
+
+
+def _target_rows(wds: xr.Dataset) -> np.ndarray:
+    """Return a weight file's target (HEALPix cell) indices, zero-based.
+
+    Args:
+        wds (xr.Dataset): An opened ESMF weight file.
+
+    Returns:
+        np.ndarray: One cell index per weight, int64.
+    """
+    name = "row" if "row" in wds else "dst_address"
+    rows = wds[name].values.astype(np.int64)
+    # ESMF's Fortran heritage sometimes leaves these 1-based.
+    return rows - 1 if rows.min() >= 1 else rows
+
+
+def cells_from_weights(
+    weights_path: Path, levels: Iterable[int]
+) -> dict[int, np.ndarray]:
+    """Return the cells a regional source covers at each level.
+
+    The store creates every level's cell coordinate before any worker writes,
+    and a regional pyramid holds only the cells its domain touches (BARRA2 R2
+    covers 140,594 of level 8's 786,432). The weight file names those cells
+    for its own level, and `coarsen_regional()` keeps a parent for any child
+    present, so dividing by four reproduces the coarser levels exactly --
+    without regridding a timestep.
+
+    Args:
+        weights_path (Path): Cached ESMF weight file. Its level must be the
+            finest level requested.
+        levels (Iterable[int]): HEALPix levels to return, contiguous.
+
+    Returns:
+        dict[int, np.ndarray]: Ascending cell IDs per requested level.
+
+    Raises:
+        ValueError: If the weight file was computed for another level, whose
+            cell IDs would silently reserve the wrong cells.
+    """
+    wanted = sorted(levels)
+    with xr.open_dataset(weights_path) as wds:
+        stored_level = wds.attrs.get("grid_doctor_level")
+        if stored_level is not None and int(stored_level) != wanted[-1]:
+            raise ValueError(
+                f"Weight file '{weights_path}' is for level {int(stored_level)}, "
+                f"but the finest level asked for is {wanted[-1]}."
+            )
+        pyramid = {wanted[-1]: np.unique(_target_rows(wds))}
+    for level in range(wanted[-1] - 1, wanted[0] - 1, -1):
+        pyramid[level] = np.unique(pyramid[level + 1] // 4)
+    return {level: pyramid[level] for level in wanted}
 
 
 def regrid_regional_to_healpix(
@@ -142,7 +203,7 @@ def _coarsen_cells(
 
 
 def coarsen_regional(
-    ds: xr.Dataset, target_level: int, min_valid_fraction: float = 0.5
+    ds: xr.Dataset, target_level: int, min_valid_fraction: float = MIN_VALID_FRACTION
 ) -> xr.Dataset:
     """Coarsen a compact (regional) HEALPix dataset to a lower level.
 
@@ -157,7 +218,7 @@ def coarsen_regional(
         target_level (int): Target HEALPix level (must be lower than current).
         min_valid_fraction (float): Minimum fraction of a parent's 4
             theoretical children that must be valid (non-NaN) to produce a
-            valid parent cell — matches `coarsen_healpix()`'s own default.
+            valid parent cell (s. `MIN_VALID_FRACTION`).
 
     Returns:
         xr.Dataset: Compact HEALPix Dataset coarsened to target_level.

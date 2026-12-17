@@ -12,7 +12,14 @@ import pytest
 import xarray as xr
 import zarr
 
-from rbc.weather.regridding.store import TIME_CHUNK, HealpixZarrWriter
+from rbc.publish.stac import WORLD_BBOX
+from rbc.weather.regridding.store import (
+    _MAX_CELLS_PER_CHUNK,
+    TIME_CHUNK,
+    HealpixZarrWriter,
+    repository_config,
+    summarize_store,
+)
 
 # Cells per level in the synthetic pyramids, far below a real 12*4**N.
 CELLS = 5
@@ -128,17 +135,22 @@ class _TinyWriter(HealpixZarrWriter):
     """
 
     @staticmethod
-    def _cell_coords(level: int, ds: xr.Dataset) -> xr.Dataset:
+    def _cell_coords(
+        level: int, ds: xr.Dataset, cells: np.ndarray | None = None
+    ) -> xr.Dataset:
         """Attach a bare cell index of the synthetic width.
 
         Args:
             level (int): HEALPix level, unused.
             ds (xr.Dataset): Dataset to attach it to.
+            cells (np.ndarray | None): Cell IDs, defaulting to the synthetic width.
 
         Returns:
             xr.Dataset: `ds` with a "cell" coordinate.
         """
-        return ds.assign_coords(cell=np.arange(CELLS))
+        return ds.assign_coords(
+            cell=np.arange(CELLS) if cells is None else cells,
+        )
 
 
 @pytest.fixture
@@ -296,6 +308,29 @@ class TestReserveLevels:
         assert opened["latitude"].min() >= -90 and opened["latitude"].max() <= 90
         # a subset marker from grid-doctor's own helper, wrong for a full level
         assert "grid_doctor_sparse" not in opened.attrs
+
+    def test_given_cells_reserve_only_those(self, repo: ic.Repository) -> None:
+        """A regional source's levels hold the cells it covers, not the sphere.
+
+        Its pyramid arrives compact (BARRA2 R2 covers 140,594 of level 8's
+        786,432 cells), so a group created over the full level would reject
+        every write.
+
+        Args:
+            repo (ic.Repository): Repository to reserve in.
+        """
+        pytest.importorskip("grid_doctor")
+        cells = np.array([0, 1, 2, 17, 40], dtype=np.int64)
+        session = repo.writable_session("main")
+
+        HealpixZarrWriter(min_level=1).reserve_levels(
+            session, pd.Index(range(2)), [1], cells={1: cells}
+        )
+
+        opened = _open(session, 1)
+        assert list(opened["cell"].values) == list(cells)
+        # grid-doctor's marker belongs here: these cells really are a subset
+        assert opened.attrs["grid_doctor_sparse"] == 1
 
 
 # ----------------------------------
@@ -764,18 +799,41 @@ class TestChunkShape:
     def test_encoded_dtype_drives_the_budget(self, writer: HealpixZarrWriter) -> None:
         """Packing to a narrower dtype allows proportionally more cells per chunk.
 
+        Uses a time chunk far longer than the real one, which is what pushes
+        the byte budget below the cell cap where it is observable at all.
+
         Args:
             writer (HealpixZarrWriter): Writer under test.
         """
         da = xr.DataArray(
-            dsa.zeros((744, 5_000_000), chunks=(744, 5_000_000)), dims=("time", "cell")
+            dsa.zeros((8_760, 5_000_000), chunks=(8_760, 5_000_000)),
+            dims=("time", "cell"),
         )
 
-        wide = writer._chunk_shape(da, {"dtype": "float64"}, TIME_CHUNK)[1]
-        narrow = writer._chunk_shape(da, {"dtype": "int16"}, TIME_CHUNK)[1]
+        wide = writer._chunk_shape(da, {"dtype": "float64"}, 4_096)[1]
+        narrow = writer._chunk_shape(da, {"dtype": "int16"}, 4_096)[1]
 
+        assert narrow < _MAX_CELLS_PER_CHUNK  # else the cap, not the budget, decides
         # 4x, give or take integer-division rounding
         assert narrow == pytest.approx(wide * 4, rel=1e-6)
+
+    def test_cell_chunk_is_capped_for_queries(self, writer: HealpixZarrWriter) -> None:
+        """A real variable's chunk is bounded by cells, not by the byte budget.
+
+        The budget alone would make a level-9 chunk ~700,000 cells wide, and a
+        regional or point query reads whole chunks.
+
+        Args:
+            writer (HealpixZarrWriter): Writer under test.
+        """
+        da = xr.DataArray(
+            dsa.zeros((744, 3_145_728), chunks=(744, 3_145_728)), dims=("time", "cell")
+        )
+
+        assert writer._chunk_shape(da, {"dtype": "float32"}, TIME_CHUNK) == (
+            TIME_CHUNK,
+            _MAX_CELLS_PER_CHUNK,
+        )
 
 
 # ----------------------------------
@@ -985,3 +1043,215 @@ class TestVerticalDims:
         assert opened["T"].dims == ("time", "height", "cell")
         assert opened["U"].dims == ("time", "height_1", "cell")
         assert "level" not in opened.sizes
+
+
+# ----------------------------------
+# repository_config
+# ----------------------------------
+class TestRepositoryConfig:
+    """Tests for repository_config()."""
+
+    def test_splits_manifests_along_time(self) -> None:
+        """Every array is split, by time chunks rather than by timesteps.
+
+        A split size is counted in chunks; passing timesteps silently produces
+        one manifest per array again, which is what this guards.
+        """
+        ((condition, dims),) = repository_config().manifest.splitting.split_sizes
+        ((dim, size),) = dims
+
+        assert condition == ic.ManifestSplitCondition.AnyArray()
+        # the dim conditions compare by identity, so this reads the repr
+        assert 'dimension_name("time")' in repr(dim)
+        assert size == 31  # time chunks, i.e. a month of hourly data
+
+    def test_a_long_array_really_gets_more_than_one_manifest(
+        self, tmp_path: Path
+    ) -> None:
+        """The condition matches, so a long time axis is split in fact.
+
+        A condition that matches nothing is silently a no-op, which is how a
+        split size given in timesteps rather than chunks goes unnoticed.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        steps = 70 * TIME_CHUNK  # 70 time chunks, split into three manifests
+
+        def _manifest_count(config: ic.RepositoryConfig | None, name: str) -> int:
+            path = Path(tmp_path, name)
+            path.mkdir(parents=True)
+            repo = ic.Repository.create(
+                ic.local_filesystem_storage(str(path)), config=config
+            )
+            writer = _TinyWriter(min_level=4)
+            session = repo.writable_session("main")
+            writer.reserve_levels(session, pd.Index(range(steps)), [4])
+            writer.append(session, (2025, 1), _make_pyramid([4], 0, steps))
+            return len(repo.list_manifest_files(session.commit("one write")))
+
+        assert _manifest_count(repository_config(), "split") > _manifest_count(
+            None, "unsplit"
+        )
+
+
+# ----------------------------------
+# summarize_store
+# ----------------------------------
+class _GeoWriter(_TinyWriter):
+    """Writer whose reserved groups also carry cell centres, as grid-doctor's do.
+
+    `summarize_store()` reads "latitude" and "longitude" back, so the synthetic
+    groups need them; the real coordinates come from grid-doctor and are
+    covered by `TestReserveLevels`.
+    """
+
+    @staticmethod
+    def _cell_coords(
+        level: int, ds: xr.Dataset, cells: np.ndarray | None = None
+    ) -> xr.Dataset:
+        """Attach a cell index of the synthetic width plus centres on a diagonal.
+
+        Args:
+            level (int): HEALPix level, unused.
+            ds (xr.Dataset): Dataset to attach them to.
+            cells (np.ndarray | None): Cell IDs, defaulting to the synthetic width.
+
+        Returns:
+            xr.Dataset: `ds` with "cell", "latitude" and "longitude".
+        """
+        ids = np.arange(CELLS) if cells is None else cells
+        return ds.assign_coords(
+            cell=ids,
+            latitude=("cell", np.linspace(-40.0, -10.0, ids.size)),
+            longitude=("cell", np.linspace(112.0, 155.0, ids.size)),
+        )
+
+
+def _written(repo: ic.Repository, pyramid: dict[int, xr.Dataset], **cells) -> None:
+    """Reserve and fill a pyramid in one commit.
+
+    Args:
+        repo (ic.Repository): Repository to write into.
+        pyramid (dict[int, xr.Dataset]): The pyramid to write.
+        **cells: Passed to `reserve_levels` as its `cells` mapping, keyed by level.
+    """
+    writer = _GeoWriter(min_level=min(pyramid))
+    session = repo.writable_session("main")
+    times = pd.Index(next(iter(pyramid.values()))["time"].values)
+    writer.reserve_levels(
+        session, times, sorted(pyramid), cells=cells.get("cells") or None
+    )
+    writer.append(session, (2025, 1), pyramid)
+    session.commit("one write")
+
+
+class TestSummarizeStore:
+    """Tests for summarize_store()."""
+
+    def test_reads_back_what_the_writer_wrote(self, repo: ic.Repository) -> None:
+        """Happy path: every level, its cells, its variables and the shared axis.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        pyramid = _named(_make_pyramid([4, 5], 0, 3), "temperature")
+        for ds in pyramid.values():
+            ds["temperature"].attrs.update(
+                {"units": "K", "long_name": "Air temperature", "cell_methods": "mean"}
+            )
+        _written(repo, pyramid)
+
+        summary = summarize_store(repo.readonly_session("main"))
+
+        assert [lv.level for lv in summary.levels] == [4, 5]
+        assert [lv.group for lv in summary.levels] == ["level_4", "level_5"]
+        assert summary.levels[0].n_cells == CELLS
+        assert summary.levels[0].cell_extent == [0, CELLS - 1]
+        assert summary.levels[0].variables == ["temperature"]
+        assert summary.order == "nested"
+        assert len(summary.times) == 3  # the synthetic axis is a plain range
+        assert summary.vertical == []
+
+        (variable,) = summary.variables
+        assert variable.name == "temperature"
+        assert variable.dimensions == ["time", "cell"]
+        assert variable.unit == "K"
+        assert variable.description == "Air temperature; cell methods: mean"
+
+    def test_a_vertical_axis_is_read_with_its_values(self, repo: ic.Repository) -> None:
+        """Happy path: a 3D variable's vertical coordinate ends up in the summary.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        pyramid = _make_level_pyramid(0, 2, [1000.0, 850.0], healpix_level=4)
+        pyramid[4]["level"].attrs.update({"units": "hPa", "long_name": "Pressure"})
+        _written(repo, pyramid)
+
+        summary = summarize_store(repo.readonly_session("main"))
+
+        (vertical,) = summary.vertical
+        assert (vertical.name, vertical.unit) == ("level", "hPa")
+        assert vertical.values == [1000.0, 850.0]
+        assert vertical.description == "Pressure"
+        assert summary.variables[0].dimensions == ["time", "level", "cell"]
+
+    def test_a_regional_level_gets_a_box_from_its_cell_centres(
+        self, repo: ic.Repository
+    ) -> None:
+        """Happy path: a level holding part of the sphere is bounded by its centres.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        _written(repo, _make_pyramid([4], 0, 2))
+
+        summary = summarize_store(repo.readonly_session("main"))
+
+        assert summary.bbox == [112.0, -40.0, 155.0, -10.0]
+
+    def test_a_complete_level_gets_the_whole_world(self, repo: ic.Repository) -> None:
+        """Happy path: a level holding all 12 * 4**N cells covers `WORLD_BBOX`.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        cells = np.arange(12, dtype=np.int64)  # every cell of level 0
+        ds = xr.Dataset(
+            {"T": (("time", "cell"), np.random.rand(2, cells.size))},
+            coords={"time": np.arange(2)},
+            attrs={"healpix_level": 0, "healpix_order": "nested"},
+        )
+        _written(repo, {0: ds}, cells={0: cells})
+
+        summary = summarize_store(repo.readonly_session("main"))
+
+        assert summary.levels[0].n_cells == 12
+        assert summary.bbox == WORLD_BBOX
+
+    def test_an_empty_repository_has_nothing_to_describe(
+        self, repo: ic.Repository
+    ) -> None:
+        """Failure path: a repository without a level group raises.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        with pytest.raises(ValueError, match="no 'level_<N>' group"):
+            summarize_store(repo.readonly_session("main"))
+
+    def test_a_group_without_cell_coordinates_raises(self, repo: ic.Repository) -> None:
+        """Failure path: a group this writer didn't write is refused, not guessed.
+
+        Args:
+            repo (ic.Repository): Empty repository fixture.
+        """
+        session = repo.writable_session("main")
+        xr.Dataset({"T": ("cell", np.zeros(3))}).to_zarr(
+            session.store, group="level_4", mode="a"
+        )
+        session.commit("a group from somewhere else")
+
+        with pytest.raises(ValueError, match="no cell coordinates"):
+            summarize_store(repo.readonly_session("main"))

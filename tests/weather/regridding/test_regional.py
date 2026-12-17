@@ -11,6 +11,7 @@ import xarray as xr
 
 from rbc.weather.regridding.regional import (
     build_regional_healpix_pyramid,
+    cells_from_weights,
     coarsen_regional,
     regrid_regional_to_healpix,
 )
@@ -222,8 +223,25 @@ class TestCoarsenRegional:
         np.testing.assert_allclose(result["var"].values, [2.5, 25.0])
         assert result.attrs["healpix_level"] == 5
 
+    def test_a_parent_averages_whatever_children_it_has(self) -> None:
+        """By default every parent with one valid child gets that child's mean.
+
+        The domain edge of a regional source would otherwise eat the coarse levels
+        (s. `MIN_VALID_FRACTION`). A parent with no valid child at all stays NaN.
+        """
+        cell_ids = [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+        values = [1.0, np.nan, 3.0, np.nan, 10.0, np.nan, np.nan, np.nan] + [np.nan] * 4
+        ds = _make_cell_ds(cell_ids, values, level=6)
+
+        result = coarsen_regional(ds, target_level=5)
+
+        by_cell = dict(zip(result["cell"].values, result["var"].values))
+        assert by_cell[2] == pytest.approx(2.0)  # 2/4 valid
+        assert by_cell[3] == pytest.approx(10.0)  # 1/4 valid, and that one counts
+        assert np.isnan(by_cell[4])  # nothing to average
+
     def test_min_valid_fraction_masks_low_coverage_parent(self) -> None:
-        """A parent below the valid-fraction threshold becomes NaN.
+        """Asked for coverage, a parent below the threshold becomes NaN.
 
         Also confirms skipna-mean and valid-fraction masking are distinct:
         a parent at exactly the 0.5 threshold keeps its skipna mean rather
@@ -233,7 +251,7 @@ class TestCoarsenRegional:
         values = [1.0, np.nan, 3.0, np.nan, 10.0, np.nan, np.nan, np.nan]
         ds = _make_cell_ds(cell_ids, values, level=6)
 
-        result = coarsen_regional(ds, target_level=5)
+        result = coarsen_regional(ds, target_level=5, min_valid_fraction=0.5)
 
         by_cell = dict(zip(result["cell"].values, result["var"].values))
         assert by_cell[2] == pytest.approx(2.0)  # 2/4 valid, at threshold
@@ -332,3 +350,120 @@ class TestBuildRegionalHealpixPyramid:
 
         mock_coarsen.assert_not_called()
         assert pyramid == {6: "FINEST"}
+
+
+# ----------------------------------
+# cells_from_weights
+# ----------------------------------
+class TestCellsFromWeights:
+    """Tests for cells_from_weights()."""
+
+    def test_finest_level_comes_from_the_weight_rows(self, tmp_path: Path) -> None:
+        """The finest level holds the referenced cells, deduplicated and sorted.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = _write_weights(
+            tmp_path / "w.nc", row=[40, 17, 17, 0], col=[0, 1, 2, 3], vals=[1.0] * 4
+        )
+
+        cells = cells_from_weights(path, [6])
+
+        assert list(cells[6]) == [0, 17, 40]
+
+    def test_coarser_levels_divide_by_four(self, tmp_path: Path) -> None:
+        """Each coarser level keeps a parent for any child present.
+
+        Matches coarsen_regional(), which produces a parent from however many
+        of its four children the domain covers.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = _write_weights(
+            tmp_path / "w.nc", row=[0, 16, 17, 40], col=[0, 1, 2, 3], vals=[1.0] * 4
+        )
+
+        cells = cells_from_weights(path, [4, 5, 6])
+
+        assert list(cells[6]) == [0, 16, 17, 40]
+        assert list(cells[5]) == [0, 4, 10]
+        assert list(cells[4]) == [0, 1, 2]
+
+    def test_one_based_rows_are_normalized(self, tmp_path: Path) -> None:
+        """ESMF's 1-based indices become 0-based cell IDs.
+
+        Every real weight file is ESMF's own ("ESMPy Regrid Class Weight
+        File"), verified against healpy on BARRA2 R2: subtracting one makes
+        the rows cover exactly the cells the domain touches at levels 8 and 9.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = _write_weights(
+            tmp_path / "w.nc", row=[5, 18, 41], col=[0, 1, 2], vals=[1.0] * 3
+        )
+
+        cells = cells_from_weights(path, [6])
+
+        assert list(cells[6]) == [4, 17, 40]
+
+    def test_a_weight_file_for_another_level_raises(self, tmp_path: Path) -> None:
+        """Reserving from a mismatched weight file would create the wrong cells.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = _write_weights(
+            tmp_path / "w.nc", row=[0, 17], col=[0, 1], vals=[1.0, 1.0]
+        )
+        with xr.open_dataset(path) as wds:
+            tagged = wds.load().assign_attrs(grid_doctor_level=8)
+        tagged.to_netcdf(tmp_path / "tagged.nc")
+
+        with pytest.raises(ValueError, match="is for level 8"):
+            cells_from_weights(tmp_path / "tagged.nc", [6, 7])
+
+    def test_dst_address_naming_is_accepted(self, tmp_path: Path) -> None:
+        """A weight file using ESMF's own variable names works too.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = _write_weights(
+            tmp_path / "w.nc",
+            row=[40, 17, 0],
+            col=[0, 1, 2],
+            vals=[1.0] * 3,
+            names=("dst_address", "src_address", "remap_matrix"),
+        )
+
+        cells = cells_from_weights(path, [6])
+
+        assert list(cells[6]) == [0, 17, 40]
+
+    def test_matches_the_cells_the_pyramid_really_holds(self, tmp_path: Path) -> None:
+        """The derived cells equal those regridding and coarsening produce.
+
+        The coordinator reserves from the weight file alone, so the two paths
+        agreeing is what keeps a worker's writes in range.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        pytest.importorskip("grid_doctor")
+        rows = [16, 17, 19, 40, 41, 100]
+        path = _write_weights(
+            tmp_path / "w.nc",
+            row=rows,
+            col=list(range(len(rows))),
+            vals=[1.0] * len(rows),
+        )
+        ds = xr.Dataset({"var": (("lat", "lon"), np.ones((2, 3)))})
+
+        pyramid = build_regional_healpix_pyramid(ds, path, max_level=6, min_level=4)
+        cells = cells_from_weights(path, [4, 5, 6])
+
+        for level, level_ds in pyramid.items():
+            assert list(level_ds["cell"].values) == list(cells[level])

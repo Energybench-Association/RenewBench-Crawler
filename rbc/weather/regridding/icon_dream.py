@@ -3,9 +3,11 @@
 HEALPix regridder for ICON-DREAM NWP data (unstructured icosahedral, Global/EU).
 """
 
+from collections.abc import Iterable
 from pathlib import Path
 
 import cfgrib  # type: ignore[import-untyped]
+import numpy as np
 import xarray as xr
 
 from rbc.weather.icon_dream.downloader import _get_model_config, _normalize_model
@@ -15,7 +17,10 @@ from rbc.weather.regridding.grib import (
     flatten_forecast_dims,
     grib_quantization_step,
 )
-from rbc.weather.regridding.regional import build_regional_healpix_pyramid
+from rbc.weather.regridding.regional import (
+    build_regional_healpix_pyramid,
+    cells_from_weights,
+)
 from rbc.weather.utils import raw_data_dir
 
 # Reverse of icon_dream/mappings.py's own short-code -> canonical mapping.
@@ -161,6 +166,19 @@ class IconDreamRegridder(GridRegridder):
                 ds, weights, max_level=self.max_level, min_level=self.min_level
             )
         return super()._regrid_chunk(ds, weights)
+
+    def covered_cells(self, levels: Iterable[int]) -> dict[int, np.ndarray]:
+        """Return EU's covered cells from the weight file; Global covers all.
+
+        Args:
+            levels (Iterable[int]): HEALPix levels to describe.
+
+        Returns:
+            dict[int, np.ndarray]: Ascending cell IDs per level.
+        """
+        if self.model == "eu":
+            return cells_from_weights(self._resolve_weights(), levels)
+        return super().covered_cells(levels)
 
     def _variable_mapping(self) -> dict[str, str]:
         """Return the native-to-canonical variable name mapping for ICON-DREAM.

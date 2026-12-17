@@ -11,6 +11,7 @@ import xarray as xr
 
 from rbc.weather.icon_dream.mappings import MODEL_CONFIG
 from rbc.weather.regridding.icon_dream import _SHORT_TO_CANONICAL, IconDreamRegridder
+from rbc.weather.regridding.regional import MIN_VALID_FRACTION
 from rbc.weather.utils import raw_data_dir
 
 
@@ -429,6 +430,7 @@ class TestRegridChunk:
             max_level=rg.max_level,
             min_level=rg.min_level,
             weights_path=weights,
+            min_valid_fraction=MIN_VALID_FRACTION,
         )
         assert result is sentinel
 
@@ -495,3 +497,43 @@ class TestQuantizationStep:
 
         mock_step.assert_called_once_with(f)
         assert rg.quantization_step("2m_temperature") == 2**-10
+
+
+# ----------------------------------
+# IconDreamRegridder.covered_cells
+# ----------------------------------
+class TestCoveredCells:
+    """Tests for IconDreamRegridder.covered_cells()."""
+
+    def test_eu_covers_only_the_cells_in_its_weight_file(self, base_args: dict) -> None:
+        """EU is regional, so its levels hold the subset its domain touches.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for IconDreamRegridder.
+        """
+        rg = IconDreamRegridder(model="eu", **base_args)
+        sentinel = {4: "cells"}
+
+        with (
+            patch.object(rg, "_resolve_weights", return_value=Path("w.nc")),
+            patch(
+                "rbc.weather.regridding.icon_dream.cells_from_weights",
+                return_value=sentinel,
+            ) as mock_cells,
+        ):
+            result = rg.covered_cells([4, 5])
+
+        mock_cells.assert_called_once_with(Path("w.nc"), [4, 5])
+        assert result is sentinel
+
+    def test_global_covers_every_cell(self, base_args: dict) -> None:
+        """The global model keeps the base class's full level.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for IconDreamRegridder.
+        """
+        rg = IconDreamRegridder(model="global", **base_args)
+
+        cells = rg.covered_cells([1])
+
+        assert list(cells[1]) == list(range(12 * 4))

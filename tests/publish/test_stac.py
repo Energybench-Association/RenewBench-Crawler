@@ -8,6 +8,7 @@ from dataclasses import replace
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
+import numpy as np
 import pandas as pd
 import pytest
 from pystac.errors import STACValidationError
@@ -15,7 +16,7 @@ from pystac.errors import STACValidationError
 from rbc.publish import stac
 from rbc.publish.icechunk_store import StorageInfo
 
-INFO = stac.DatasetInfo(
+INFO = stac.EnergyDatasetInfo(
     sysop="op",
     title="Operator {tres_verbose} generation",
     description="{Tres_verbose} test data.",
@@ -301,6 +302,19 @@ def test_texts_reject_other_durations() -> None:
         INFO.for_resolution("P1M")
 
 
+def test_each_kind_of_dataset_names_itself() -> None:
+    """Happy path: the shared name reaches the operator's or the model's own field."""
+    assert (INFO.name, INFO.long_name) == ("op", "Grid Operator")
+    assert WEATHER_INFO.name == WEATHER_INFO.model == "barra2_r2"
+    assert WEATHER_INFO.long_name == WEATHER_INFO.model_long
+
+
+def test_a_dataset_without_a_kind_cannot_be_built() -> None:
+    """Failure path: `DatasetInfo` has no name of its own, so only a subclass is built."""
+    with pytest.raises(TypeError, match="abstract"):
+        stac.DatasetInfo()  # type: ignore[abstract, call-arg]
+
+
 def test_validate_names_the_invalid_record() -> None:
     """Failure path: an invalid Item raises with its ID and the schema's reason."""
     coll, items = _built()
@@ -360,6 +374,330 @@ def test_drop_stac_replaces_a_waiting_release(tmp_path: Path) -> None:
     assert folder == Path(tmp_path, coll["id"])
     assert sorted(p.stem for p in Path(folder, "items").iterdir()) == ["op_a", "op_b"]
     assert not any(Path(tmp_path, ".incoming").iterdir())
+
+
+WEATHER_INFO = stac.WeatherDatasetInfo(
+    model="barra2_r2",
+    model_long="BARRA2 regional reanalysis for Australia (R2)",
+    title="BARRA2 R2 {tres_verbose} reanalysis",
+    description="{Tres_verbose} test data.",
+    license="CC-BY-4.0",
+    license_url="https://creativecommons.org/licenses/by/4.0/",
+    providers=[
+        {"name": "Bureau of Meteorology", "roles": ["producer", "licensor"]},
+        {"name": "Processor", "roles": ["processor", "host"]},
+    ],
+    citation="BOM: BARRA2.",
+    lineage="{Tres_verbose} values remapped onto HEALPix.",
+    values="{Tres_verbose} values",
+    countries={"AU": "Australia"},
+    continents=["Oceania"],
+    keywords=["Australia"],
+    source_grid="rotated lat/lon, 0.11 degrees",
+    native_resolution="PT1H",
+)
+WEATHER_STORAGE = StorageInfo(
+    prefix="weather/barra2_r2/PT1H/repository",
+    bucket="energybench",
+    url_public="https://data.example.org",
+)
+SURFACE = stac.CubeVariable(
+    name="1.5m_temperature",
+    dimensions=["time", "cell"],
+    unit="K",
+    description="Temperature 1.5 m above ground.",
+)
+UPPER_AIR = stac.CubeVariable(
+    name="air_temperature",
+    dimensions=["time", "level", "cell"],
+    unit="K",
+    description="Temperature on pressure levels.",
+)
+SUMMARY = stac.StoreSummary(
+    levels=[
+        # the coarse level holds the surface variable alone, the fine one both
+        stac.LevelInfo(
+            level=7,
+            group="level_7",
+            n_cells=35_148,
+            cell_extent=[1, 196_606],
+            variables=["1.5m_temperature"],
+        ),
+        stac.LevelInfo(
+            level=8,
+            group="level_8",
+            n_cells=140_594,
+            cell_extent=[7, 786_425],
+            variables=["1.5m_temperature", "air_temperature"],
+        ),
+    ],
+    variables=[SURFACE, UPPER_AIR],
+    vertical=[
+        stac.VerticalDim(
+            name="level",
+            values=[1000.0, 850.0],
+            unit="hPa",
+            description="Pressure levels.",
+        )
+    ],
+    times=pd.date_range("2024-01-01", "2024-01-02 23:00", freq="h"),
+    bbox=[112.0, -45.0, 155.0, -9.0],
+)
+
+
+def _weather_built(
+    info: stac.WeatherDatasetInfo | None = None,
+    summary: stac.StoreSummary | None = None,
+) -> tuple[dict, list[dict]]:
+    """Build a weather release's Collection and Items.
+
+    Args:
+        info (stac.WeatherDatasetInfo | None, optional): The dataset. Defaults to
+            `WEATHER_INFO`.
+        summary (stac.StoreSummary | None, optional): What the repository holds.
+            Defaults to `SUMMARY`.
+
+    Returns:
+        tuple[dict, list[dict]]: The Collection and the Items.
+    """
+    builder = stac.WeatherStacBuilder(
+        info or WEATHER_INFO, "v0.1.0", WEATHER_STORAGE, "SNAP", "PT1H"
+    )
+    items = builder.build_items(summary or SUMMARY)
+    return builder.build_collection(items, summary or SUMMARY), items
+
+
+def test_weather_items_describe_each_level_and_its_group() -> None:
+    """Happy path: one Item per level, naming its group, cells and datacube."""
+    coll, items = _weather_built()
+
+    coarse, fine = items
+    assert [it["id"] for it in items] == [
+        "barra2_r2-pt1h-level_7",
+        "barra2_r2-pt1h-level_8",
+    ]
+    assert fine["collection"] == coll["id"] == "barra2_r2-pt1h__v0.1.0"
+    assert fine["assets"]["data"]["icechunk:group"] == "level_8"
+    assert fine["assets"]["data"]["icechunk:repository"] == WEATHER_STORAGE.prefix
+    assert "icechunk:group" not in coll["assets"]["data"]
+
+    props = fine["properties"]
+    assert props["weather:healpix_level"] == 8
+    assert props["weather:healpix_order"] == "nested"
+    assert props["weather:n_cells"] == 140_594
+    assert props["weather:grid_id"] == "healpix_nside256"
+    assert props["weather:grid_label"] == "gr"
+    assert props["weather:source_grid"] == "rotated lat/lon, 0.11 degrees"
+    assert props["start_datetime"] == "2024-01-01T00:00:00Z"
+    assert props["end_datetime"] == "2024-01-02T23:00:00Z"
+    assert props["title"] == "BARRA2 R2 hourly reanalysis on HEALPix level 8"
+    assert fine["bbox"] == SUMMARY.bbox
+    assert fine["geometry"]["coordinates"][0][0] == [112.0, -45.0]
+    assert {link["rel"] for link in fine["links"]} == {"collection", "parent", "root"}
+
+    # the vertical axis only appears where a variable of that level has it
+    assert list(coarse["properties"]["cube:dimensions"]) == ["time", "cell"]
+    assert list(props["cube:dimensions"]) == ["time", "level", "cell"]
+    assert props["cube:dimensions"]["level"] == {
+        "type": "spatial",
+        "axis": "z",
+        "values": [1000.0, 850.0],
+        "unit": "hPa",
+        "description": "Pressure levels.",
+    }
+    assert props["cube:dimensions"]["time"]["step"] == "PT1H"
+    assert props["cube:dimensions"]["cell"]["extent"] == [7, 786_425]
+    assert (
+        "140594 of the level's 786432 cells"
+        in (props["cube:dimensions"]["cell"]["description"])
+    )
+    assert list(coarse["properties"]["cube:variables"]) == ["1.5m_temperature"]
+    assert props["cube:variables"]["air_temperature"]["dimensions"] == [
+        "time",
+        "level",
+        "cell",
+    ]
+
+
+def test_weather_collection_describes_the_finest_level() -> None:
+    """Happy path: the Collection summarizes the levels and holds the finest one's cube."""
+    coll, items = _weather_built()
+
+    assert coll["summaries"]["weather:healpix_level"] == [7, 8]
+    assert coll["summaries"]["weather:variables"] == [
+        "1.5m_temperature",
+        "air_temperature",
+    ]
+    assert coll["cube:dimensions"]["cell"]["extent"] == [7, 786_425]  # level 8's
+    assert sorted(coll["cube:variables"]) == ["1.5m_temperature", "air_temperature"]
+    assert coll["extent"]["spatial"]["bbox"] == [SUMMARY.bbox]
+    assert coll["extent"]["temporal"]["interval"] == [
+        ["2024-01-01T00:00:00Z", "2024-01-02T23:00:00Z"]
+    ]
+    assert coll["themes"] == [
+        {
+            "scheme": "https://energybench.org/domains",
+            "concepts": [{"id": "weather"}],
+        },
+        {
+            "scheme": "https://energybench.org/models",
+            "concepts": [
+                {
+                    "id": "barra2_r2",
+                    "title": "BARRA2 regional reanalysis for Australia (R2)",
+                }
+            ],
+        },
+        {
+            "scheme": "https://energybench.org/countries",
+            "concepts": [{"id": "AU", "title": "Australia"}],
+        },
+        {
+            "scheme": "https://energybench.org/continents",
+            "concepts": [{"id": "oceania", "title": "Oceania"}],
+        },
+    ]
+    assert stac.ENERGY_EXT not in coll["stac_extensions"]
+    assert coll["keywords"] == ["weather", "healpix", "v0.1.0", "Australia", "hourly"]
+    item_links = [link["href"] for link in coll["links"] if link["rel"] == "item"]
+    assert item_links == [f"./items/{it['id']}.json" for it in items]
+
+
+def test_weather_texts_name_the_resolution() -> None:
+    """Happy path: a weather dataset's texts fill in, and it stays a weather dataset."""
+    info = WEATHER_INFO.for_resolution("PT20M")
+
+    assert isinstance(info, stac.WeatherDatasetInfo)
+    assert info.title == "BARRA2 R2 20-minute reanalysis"
+    assert info.source_grid == WEATHER_INFO.source_grid
+    assert info.native_resolution == "PT1H"  # the source's own, not the repository's
+
+
+def test_a_global_source_has_no_country_themes() -> None:
+    """Happy path: without countries, those themes are left out, not left empty."""
+    info = replace(WEATHER_INFO, countries={}, continents=[])
+    coll, _ = _weather_built(info)
+
+    assert [theme["scheme"] for theme in coll["themes"]] == [
+        "https://energybench.org/domains",
+        "https://energybench.org/models",
+    ]
+
+
+@pytest.mark.parametrize(
+    "summary, reason",
+    [
+        (replace(SUMMARY, levels=[]), "no HEALPix level"),
+        (replace(SUMMARY, times=pd.DatetimeIndex([])), "no timestep"),
+    ],
+)
+def test_an_empty_repository_has_nothing_to_describe(
+    summary: stac.StoreSummary, reason: str
+) -> None:
+    """Failure path: a release without a level or without a timestep raises.
+
+    Args:
+        summary (stac.StoreSummary): The empty summary.
+        reason (str): What the error says is missing.
+    """
+    with pytest.raises(ValueError, match=reason):
+        _weather_built(summary=summary)
+
+
+def test_weather_records_validate_against_the_real_schemas() -> None:
+    """Happy path: the Collection and its Items satisfy the published STAC schemas."""
+    coll, items = _weather_built()
+    try:
+        stac.validate(coll, items)
+    except OSError as e:  # no network for the schemas (URLError is an OSError)
+        pytest.skip(f"STAC schemas unreachable: {e}")
+
+
+def test_records_crossing_the_antimeridian_validate() -> None:
+    """Happy path: BARRA2 R2's domain spans 88 to 207 degrees east, so this is real."""
+    coll, items = _weather_built(
+        summary=replace(SUMMARY, bbox=[87.1875, -58.92, -150.65, 13.25])
+    )
+
+    assert items[0]["geometry"]["type"] == "MultiPolygon"
+    assert coll["extent"]["spatial"]["bbox"] == [[87.1875, -58.92, -150.65, 13.25]]
+    try:
+        stac.validate(coll, items)
+    except OSError as e:  # no network for the schemas (URLError is an OSError)
+        pytest.skip(f"STAC schemas unreachable: {e}")
+
+
+@pytest.mark.parametrize(
+    "lats, lons, expected",
+    [
+        # Australia, longitudes as the source has them
+        ([-45.0, -9.0], [112.0, 155.0], [112.0, -45.0, 155.0, -9.0]),
+        # either side of the prime meridian, in [0, 360): the short arc, not the long one
+        ([40.0, 60.0], [350.0, 20.0], [-10.0, 40.0, 20.0, 60.0]),
+        # either side of the antimeridian: west greater than east, as RFC 7946 has it
+        ([-20.0, 20.0], [170.0, -170.0], [170.0, -20.0, -170.0, 20.0]),
+        ([0.0], [0.0], [0.0, 0.0, 0.0, 0.0]),  # one point
+    ],
+)
+def test_bbox_from_coords_spans_the_shortest_arc(
+    lats: list[float], lons: list[float], expected: list[float]
+) -> None:
+    """Happy path: the box holds every point on the shortest arc of longitude.
+
+    Args:
+        lats (list[float]): The points' latitudes.
+        lons (list[float]): Their longitudes.
+        expected (list[float]): The bounding box expected.
+    """
+    assert stac.bbox_from_coords(np.array(lats), np.array(lons)) == expected
+
+
+def test_bbox_without_points_raises() -> None:
+    """Failure path: no point, no box."""
+    with pytest.raises(ValueError, match="at least one point"):
+        stac.bbox_from_coords(np.array([]), np.array([]))
+
+
+def test_a_box_within_one_hemisphere_is_one_polygon() -> None:
+    """Happy path: an ordinary box is a single counter-clockwise ring."""
+    assert stac._bbox_polygon([112.0, -45.0, 155.0, -9.0]) == {
+        "type": "Polygon",
+        "coordinates": [
+            [
+                [112.0, -45.0],
+                [155.0, -45.0],
+                [155.0, -9.0],
+                [112.0, -9.0],
+                [112.0, -45.0],
+            ]
+        ],
+    }
+
+
+def test_a_box_crossing_the_antimeridian_is_cut_in_two() -> None:
+    """Happy path: RFC 7946 wants such a box as one polygon per side of 180 degrees."""
+    geometry = stac._bbox_polygon([170.0, -20.0, -170.0, 20.0])
+
+    assert geometry["type"] == "MultiPolygon"
+    west_half, east_half = geometry["coordinates"]
+    assert west_half == [
+        [
+            [170.0, -20.0],
+            [180.0, -20.0],
+            [180.0, 20.0],
+            [170.0, 20.0],
+            [170.0, -20.0],
+        ]
+    ]
+    assert east_half == [
+        [
+            [-180.0, -20.0],
+            [-170.0, -20.0],
+            [-170.0, 20.0],
+            [-180.0, 20.0],
+            [-180.0, -20.0],
+        ]
+    ]
 
 
 def test_publish_creates_or_replaces() -> None:

@@ -14,8 +14,13 @@
 name: healpix
 channels:
   - conda-forge
+  # Keeps conda from adding its "defaults" channels, which `conda env create`
+  # cannot be told to skip on the command line (micromamba never adds them).
+  - nodefaults
 dependencies:
-  - python=3.11
+  # 3.12 is the floor of this project's `requires-python`, so `pip install -e .`
+  # needs at least this; icechunk and pystac come with it from PyPI.
+  - python=3.12
 
   # Remapping. The esmpy build variant must match the esmf one; pinning the
   # openmpi build is what grid-doctor recommends for large grids. On a machine

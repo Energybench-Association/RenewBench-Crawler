@@ -4,14 +4,16 @@ Shared abstract base class for source-specific HEALPix regridders.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
 import grid_doctor as gd
+import numpy as np
 import pandas as pd
 import xarray as xr
 from loguru import logger
 
+from rbc.weather.regridding.regional import MIN_VALID_FRACTION
 from rbc.weather.regridding.store import (
     DEFAULT_BLOCK_MB,
     TIME_CHUNK,
@@ -148,6 +150,18 @@ class GridRegridder(ABC):
                 keys.append(key)
         return keys
 
+    def empty_tasks(self) -> list[tuple]:
+        """Return the tasks whose raw data holds no variable at all.
+
+        Such a task yields no key, so a run that only checks `pending_keys()`
+        would pass over a month whose files are missing entirely. The caller's
+        completeness gate asks for them separately.
+
+        Returns:
+            list[tuple]: (year, month) tasks without a single variable.
+        """
+        return [task for task in self.tasks() if not self._variables_for_task(task)]
+
     def expected_times(self, task: tuple) -> pd.DatetimeIndex:
         """Return the timestamps this source will write for one task.
 
@@ -165,6 +179,41 @@ class GridRegridder(ABC):
         start = pd.Timestamp(year=int(year), month=int(month), day=1)
         end = start + pd.offsets.MonthBegin(1)
         return pd.date_range(start, end, freq=self.time_freq, inclusive="left")
+
+    def covered_cells(self, levels: Iterable[int]) -> dict[int, np.ndarray]:
+        """Return the HEALPix cells this source covers at each level.
+
+        The store creates each level's cell coordinate in the coordinator,
+        before any worker regrids, so it has to be told which cells a level
+        will hold. A global source covers all of them; regional sources
+        override this with the subset their domain touches.
+
+        Args:
+            levels (Iterable[int]): HEALPix levels to describe.
+
+        Returns:
+            dict[int, np.ndarray]: Ascending cell IDs per level.
+        """
+        return {level: np.arange(12 * 4**level, dtype=np.int64) for level in levels}
+
+    def _resolve_weights(self) -> Path:
+        """Return the cached weight file without regridding anything.
+
+        `covered_cells()` needs it in the coordinator. A source with a grid
+        file needs no source data for it; a lat-lon source's weights come from
+        its own coordinates, so the first task's chunk is opened (lazily --
+        only its grid is read).
+
+        Returns:
+            Path: Path to the cached NetCDF weight file.
+        """
+        if self._grid_metadata_path() is not None:
+            return self._get_weights(xr.Dataset())
+        task = self.tasks()[0]
+        variable = self._variables_for_task(task)[0]
+        return self._get_weights(
+            self._rename_to_canonical(self._load_source_chunk(task, variable))
+        )
 
     def regrid_key(self, key: tuple) -> dict[int, xr.Dataset]:
         """Regrid one `(*task, variable)` key into a lazy pyramid.
@@ -435,4 +484,5 @@ class GridRegridder(ABC):
             max_level=self.max_level,
             min_level=self.min_level,
             weights_path=weights,
+            min_valid_fraction=MIN_VALID_FRACTION,
         )

@@ -117,6 +117,8 @@ ALL_SINGLE_LEVEL_VARIABLES = {
     "large_scale_precipitation",  # Large-scale precipitation, m
     "convective_precipitation",  # Convective precipitation, m
     "snowfall",  # Snowfall, m of water equivalent
+    # The Climate Data Store renamed this one to "total_evaporation" and rejects the
+    # old value; the name here is ours and reaches no request, s. VARIABLE_TO_SHORT_PARAM
     "evaporation",  # Evaporation, m of water equivalent
     "runoff",  # Runoff, m
     "total_precipitation",  # Total precipitation, m
@@ -515,6 +517,10 @@ VARIABLE_TO_SHORT_PARAM = {
     "large_scale_precipitation": "lsp",
     "convective_precipitation": "cp",
     "snowfall": "sf",
+    # Requests carry the short code, so the Climate Data Store's rename of the long
+    # value to "total_evaporation" does not reach them. Should a request ever send long
+    # names, this entry and every other one has to be checked against the store's
+    # current vocabulary first.
     "evaporation": "e",
     "runoff": "ro",
     "total_precipitation": "tp",

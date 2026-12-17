@@ -5,7 +5,7 @@ Zarr writer for regridded HEALPix pyramids, per the weather Zarr contract
 """
 
 import time
-from collections.abc import Hashable, Iterable
+from collections.abc import Hashable, Iterable, Mapping
 from typing import Literal, NamedTuple, TypeAlias
 
 import dask
@@ -19,6 +19,15 @@ from loguru import logger
 from tqdm import tqdm
 from zarr.codecs import BloscCodec, GzipCodec, ZstdCodec
 from zarr.errors import GroupNotFoundError
+
+from rbc.publish.stac import (
+    WORLD_BBOX,
+    CubeVariable,
+    LevelInfo,
+    StoreSummary,
+    VerticalDim,
+    bbox_from_coords,
+)
 
 # A writable session, or one of its forks: both carry the `store` written through.
 # Annotated as a TypeAlias because the pre-commit mypy runs without icechunk
@@ -34,6 +43,15 @@ _VERTICAL_DIMS = ("level", "height", "model_level", "model_level_half")
 # Uncompressed bytes per Zarr chunk, kept well inside the codecs' 2 GiB
 # buffer limit.
 _TARGET_CHUNK_BYTES = 64 * 1024**2
+
+# Cells per chunk, capping what the byte budget alone would allow. A regional
+# or point query reads whole chunks, so the width of this dimension sets what
+# it costs: ten years over Germany at level 9 is 10.7 GiB here against 228 GiB
+# at the budget's own 699,050. Measured on real BARRA2 R2 data (temperature,
+# wind, precipitation) the narrower chunk costs no stored bytes and writes
+# ~20% faster. 4**7 aligns a chunk with one level-(N-7) parent, so a disc
+# query touches as few chunks as the pyramid allows.
+_MAX_CELLS_PER_CHUNK = 4**7
 
 # Cell-ordering scheme grid-doctor stamps on every pyramid it builds. Used
 # when reserving a store before any pyramid exists; a divergence surfaces at
@@ -53,6 +71,174 @@ DEFAULT_BLOCK_MB = 512
 # to the memory budget, so this bounds the input side for pyramids small
 # enough that the budget alone would allow a whole month per block.
 _MAX_CHUNKS_PER_BLOCK = 4
+
+# Time chunks one manifest covers. 31 is a month of hourly data, so a monthly
+# commit rewrites one manifest, or two where the month straddles a boundary.
+# See repository_config() for why that matters.
+_TIME_CHUNKS_PER_MANIFEST = 31
+
+
+def repository_config() -> ic.RepositoryConfig:
+    """Return the repository settings a HEALPix pyramid needs.
+
+    Without manifest splitting, every commit rewrites an array's entire
+    manifest, so a run's manifest bytes grow with the square of its months.
+    Splitting along time bounds that: a month's commit touches only the
+    manifests covering its own timesteps. The pyramid makes this acute --
+    a level-11 variable holds over a million chunk references per year, at
+    about 17.8 bytes each.
+
+    Split sizes count chunks, not timesteps.
+
+    Returns:
+        ic.RepositoryConfig: Config to open or create a pyramid repository
+            with, and to persist via `Repository.save_config()`.
+    """
+    splitting = ic.ManifestSplittingConfig.from_dict(
+        {
+            ic.ManifestSplitCondition.AnyArray(): {
+                ic.ManifestSplitDimCondition.DimensionName(
+                    "time"
+                ): _TIME_CHUNKS_PER_MANIFEST
+            }
+        }
+    )
+    return ic.RepositoryConfig(manifest=ic.ManifestConfig(splitting=splitting))
+
+
+def summarize_store(session: SessionLike) -> StoreSummary:
+    """Read what a pyramid repository holds, as its STAC records describe it.
+
+    The inverse of what `HealpixZarrWriter` wrote, read from the store itself
+    rather than from the run's config: one group per level, every variable of a
+    level on the group's shared time axis.
+
+    Reserved timesteps that no task filled are part of that axis, and so of the
+    time range reported here. Keeping the two the same is the caller's
+    completeness gate, not this function's.
+
+    Args:
+        session (SessionLike): Session to read through, e.g. a readonly one at
+            the release's tag.
+
+    Returns:
+        StoreSummary: What the repository holds, levels coarsest first.
+
+    Raises:
+        ValueError: If the repository holds no level group, or a group has no
+            cell coordinates, i.e. was not written by `HealpixZarrWriter`.
+    """
+    try:
+        root = zarr.open_group(session.store, mode="r")
+        found = sorted(
+            int(name.removeprefix("level_"))
+            for name in root.group_keys()
+            if name.startswith("level_")
+        )
+    except GroupNotFoundError:
+        found = []
+    if not found:
+        raise ValueError("The repository holds no 'level_<N>' group to describe.")
+
+    level_infos: list[LevelInfo] = []
+    variables: dict[str, CubeVariable] = {}
+    vertical: dict[str, VerticalDim] = {}
+    ds = xr.Dataset()
+    for level in found:  # ascending, so the last one read is the finest
+        group = level_group(level)
+        ds = xr.open_zarr(session.store, group=group)
+        # `variables`, not `coords`: whether a cell centre comes back as a
+        # coordinate depends on a data variable naming it, which holds for a
+        # filled group but not for one that was only ever reserved.
+        if "latitude" not in ds.variables:
+            raise ValueError(f"Group '{group}' has no cell coordinates.")
+
+        cells = ds["cell"].values
+        # A real variable always has time; a cell centre never does
+        held = {str(n): da for n, da in ds.data_vars.items() if "time" in da.dims}
+        level_infos.append(
+            LevelInfo(
+                level=level,
+                group=group,
+                n_cells=int(cells.size),
+                cell_extent=[int(cells[0]), int(cells[-1])],
+                variables=sorted(held),
+            )
+        )
+        for name, da in held.items():
+            variables.setdefault(name, _as_cube_variable(name, da))
+        for dim in ds.sizes:
+            if dim not in ("time", "cell") and dim in ds.coords:
+                vertical.setdefault(str(dim), _as_vertical_dim(str(dim), ds[dim]))
+
+    finest = level_infos[-1]
+    bbox = (
+        list(WORLD_BBOX)
+        if finest.n_cells == 12 * 4**finest.level
+        else bbox_from_coords(ds["latitude"].values, ds["longitude"].values)
+    )
+    return StoreSummary(
+        levels=level_infos,
+        variables=[variables[name] for name in sorted(variables)],
+        vertical=[vertical[name] for name in sorted(vertical)],
+        times=pd.DatetimeIndex(ds["time"].values),
+        bbox=bbox,
+        order=str(ds.attrs.get("healpix_order", HEALPIX_ORDER)),
+    )
+
+
+def _as_cube_variable(name: str, da: xr.DataArray) -> CubeVariable:
+    """Describe one stored variable for the datacube extension.
+
+    Args:
+        name (str): The variable's name.
+        da (xr.DataArray): The variable, for its dimensions and attributes.
+
+    Returns:
+        CubeVariable: Its name, dimensions, unit and description. Unit and
+            description are whatever the source carried through the regrid
+            ("units", "long_name", "cell_methods"); the unit is empty where the
+            source named none.
+    """
+    text = str(da.attrs.get("long_name") or name)
+    if methods := da.attrs.get("cell_methods"):
+        text = f"{text}; cell methods: {methods}"
+    return CubeVariable(
+        name=name,
+        dimensions=[str(dim) for dim in da.dims],
+        unit=str(da.attrs.get("units", "")),
+        description=text,
+    )
+
+
+def _as_vertical_dim(name: str, coord: xr.DataArray) -> VerticalDim:
+    """Describe one stored vertical axis for the datacube extension.
+
+    Args:
+        name (str): The dimension's name, e.g. "level".
+        coord (xr.DataArray): Its coordinate, for the values and attributes.
+
+    Returns:
+        VerticalDim: Its name, values, unit and description.
+    """
+    return VerticalDim(
+        name=name,
+        values=[float(value) for value in coord.values],
+        unit=str(coord.attrs.get("units", "")),
+        description=str(coord.attrs.get("long_name") or name),
+    )
+
+
+def level_group(level: int) -> str:
+    """Return the repository group one HEALPix level is written to.
+
+    Args:
+        level (int): HEALPix level.
+
+    Returns:
+        str: e.g. "level_8".
+    """
+    return f"level_{level}"
 
 
 def bytes_per_timestep(ds: xr.Dataset) -> int:
@@ -226,7 +412,7 @@ class HealpixZarrWriter:
         plans = [
             self._reserve_level(
                 session,
-                self._group(level),
+                level_group(level),
                 self._snap_to_lattice(self._normalize_dim_order(ds), quantization_step),
                 task,
                 encoding,
@@ -245,13 +431,13 @@ class HealpixZarrWriter:
         session: SessionLike,
         times: pd.DatetimeIndex,
         levels: Iterable[int],
+        cells: Mapping[int, np.ndarray] | None = None,
     ) -> None:
         """Create or extend each level's group to span `times`, before any fill.
 
         Runs in the coordinator, never in a fork: the time axis and the cell
         coordinates are shared by every variable, and two forks creating the
-        same array cannot be merged. The coordinates are a pure function of
-        the level, so they need no regridded data to write.
+        same array cannot be merged.
 
         Reserving the whole run's axis up front is what lets workers write
         months in any order: the axis can only grow forwards, so a worker
@@ -263,13 +449,19 @@ class HealpixZarrWriter:
             session (SessionLike): The coordinator's writable session.
             times (pd.DatetimeIndex): Every timestamp the run will write.
             levels (Iterable[int]): HEALPix levels to reserve.
+            cells (Mapping[int, np.ndarray] | None): Which cells each level
+                holds, from the regridder's `covered_cells()`. A regional
+                source's pyramid covers only part of a level, and the group
+                has to be created with exactly the cells its writes will
+                carry. Defaults to the full level, which is what a global
+                source covers.
 
         Raises:
             ValueError: If a group already holds timestamps after `times`,
                 which would need inserting rather than appending.
         """
         for level in levels:
-            group = self._group(level)
+            group = level_group(level)
             axis = xr.Dataset(
                 coords={"time": times},
                 attrs={"healpix_level": level, "healpix_order": HEALPIX_ORDER},
@@ -277,21 +469,31 @@ class HealpixZarrWriter:
             if self._group_exists(session, group):
                 self._extend_time_axis(session, group, self._open(session, group), axis)
                 continue
-            self._cell_coords(level, axis).to_zarr(session.store, group=group, mode="a")
-            logger.info(f"{group}: reserved {times.size} timesteps.")
+            level_cells = None if cells is None else cells[level]
+            self._cell_coords(level, axis, level_cells).to_zarr(
+                session.store, group=group, mode="a"
+            )
+            logger.info(
+                f"{group}: reserved {times.size} timesteps over "
+                f"{12 * 4**level if level_cells is None else level_cells.size} cells."
+            )
 
     @staticmethod
-    def _cell_coords(level: int, ds: xr.Dataset) -> xr.Dataset:
-        """Attach one level's HEALPix cell coordinates to `ds`.
+    def _cell_coords(
+        level: int, ds: xr.Dataset, cells: np.ndarray | None = None
+    ) -> xr.Dataset:
+        """Attach HEALPix cell coordinates for `cells` to `ds`.
 
-        `cell`, `latitude`, `longitude` and `crs` are a pure function of the
-        level, so grid-doctor can compute them for the whole level without any
-        regridded data. Its `grid_doctor_sparse` marker describes a subset and
-        does not apply to a full level.
+        `latitude`, `longitude` and `crs` follow from the cell IDs alone, so
+        grid-doctor computes them without any regridded data. Its
+        `grid_doctor_sparse` marker is kept only when the cells really are a
+        subset of the level.
 
         Args:
             level (int): HEALPix level.
             ds (xr.Dataset): Dataset to attach them to.
+            cells (np.ndarray | None): The level's cell IDs, ascending.
+                Defaults to every cell of the level.
 
         Returns:
             xr.Dataset: `ds` with the four coordinates and the level's attrs.
@@ -301,26 +503,17 @@ class HealpixZarrWriter:
         # store's own tests runnable outside the regrid environment.
         import grid_doctor as gd
 
-        cells = np.arange(12 * 4**level, dtype=np.int64)
+        full = 12 * 4**level
+        if cells is None:
+            cells = np.arange(full, dtype=np.int64)
         # The "cell" coordinate gives the dimension its size, which
         # attach_cell_coords checks before replacing it with the same values.
         result = gd.attach_cell_coords(
             ds.assign_coords(cell=cells), cells, level=level, attrs=ds.attrs
         )
-        result.attrs.pop("grid_doctor_sparse", None)
+        if cells.size == full:
+            result.attrs.pop("grid_doctor_sparse", None)
         return result
-
-    @staticmethod
-    def _group(level: int) -> str:
-        """Return the repository group one level is written to.
-
-        Args:
-            level (int): HEALPix level.
-
-        Returns:
-            str: e.g. "level_8".
-        """
-        return f"level_{level}"
 
     @staticmethod
     def _open(session: SessionLike, group: str) -> xr.Dataset:
@@ -328,7 +521,7 @@ class HealpixZarrWriter:
 
         Args:
             session (SessionLike): Session or fork to read through.
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
 
         Returns:
             xr.Dataset: The group, lazily.
@@ -353,7 +546,7 @@ class HealpixZarrWriter:
 
         Args:
             session (SessionLike): Session or fork to write through.
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
             ds (xr.Dataset): Single-variable Dataset, already normalized and
                 snapped.
             task (tuple): Task identifier, for logging and errors.
@@ -431,7 +624,8 @@ class HealpixZarrWriter:
 
         Keeps vertical levels whole (there are few, and they are usually read
         together) and splits "cell" to fit the remaining budget, sized from
-        the encoded dtype the codec actually sees.
+        the encoded dtype the codec actually sees, and never wider than
+        `_MAX_CELLS_PER_CHUNK`.
 
         Args:
             da (xr.DataArray): The variable about to be written, in the
@@ -452,7 +646,7 @@ class HealpixZarrWriter:
                 vertical *= size
 
         budget = _TARGET_CHUNK_BYTES // (itemsize * time_chunk * vertical)
-        cell_chunk = max(1, min(budget, sizes.get("cell", 1)))
+        cell_chunk = max(1, min(budget, _MAX_CELLS_PER_CHUNK, sizes.get("cell", 1)))
 
         return tuple(
             time_chunk if dim == "time" else cell_chunk if dim == "cell" else sizes[dim]
@@ -510,7 +704,7 @@ class HealpixZarrWriter:
 
         Args:
             session (SessionLike): Session or fork to write through.
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
             ds (xr.Dataset): Incoming Dataset for one variable.
             times (xr.DataArray): Time axis the variable should span.
             encoding (dict): Zarr encoding for that variable.
@@ -565,7 +759,7 @@ class HealpixZarrWriter:
 
         Args:
             session (SessionLike): The coordinator's writable session.
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
             existing (xr.Dataset): The group's current contents.
             ds (xr.Dataset): Incoming Dataset for one variable.
             task (tuple): Task identifier, for logging and errors.
@@ -673,7 +867,7 @@ class HealpixZarrWriter:
         """Return the index on the group's time axis `ds` begins at.
 
         Args:
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
             ds (xr.Dataset): Incoming Dataset for one variable.
             variable (Hashable): The variable being written.
             existing (xr.Dataset): The group's contents, time axis already
@@ -748,7 +942,7 @@ class HealpixZarrWriter:
             ds (xr.Dataset): Incoming Dataset, in the regridder's own base
                 dimension names.
             existing (xr.Dataset): The group's current contents.
-            group (str): Group name from `_group()`, for logging.
+            group (str): Group name from `level_group()`, for logging.
 
         Returns:
             xr.Dataset: Same data, with each vertical dim renamed to the
@@ -803,7 +997,7 @@ class HealpixZarrWriter:
 
         Args:
             session (SessionLike): Session or fork to read through.
-            group (str): Group name from `_group()`.
+            group (str): Group name from `level_group()`.
 
         Returns:
             bool: True if the group is in the repository.
@@ -820,7 +1014,7 @@ class HealpixZarrWriter:
         """Validate an incoming Dataset's HEALPix attrs against an existing group.
 
         Args:
-            group (str): Group name from `_group()`, for the error message.
+            group (str): Group name from `level_group()`, for the error message.
             ds (xr.Dataset): Incoming Dataset about to be written.
             existing (xr.Dataset): The group's current contents, already
                 opened by the caller.

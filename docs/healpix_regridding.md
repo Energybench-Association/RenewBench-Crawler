@@ -4,9 +4,13 @@
 
 Every weather model writes its output on its own grid. ERA5 is a regular latitude–longitude raster. BARRA2 is a finer lat–lon raster covering only Australia. ICON-DREAM is an unstructured mesh of ~3 million triangles with no rows or columns at all. Comparing them, or feeding them to one model, means resampling all of them onto **one shared grid**.
 
-That target is **HEALPix**: 12 base quadrilaterals covering the sphere, each recursively subdivided into 4. Level *N* has `12 · 4^N` cells, and **every cell has exactly the same area**.
+That target is **HEALPix**: 12 base quadrilaterals covering the sphere, each recursively subdivided into 4. Level *N* has `12 · 4^N` cells, and **every cell has exactly the same area**. An average over cells therefore needs no `cos(latitude)` weighting.
 
-We store a **pyramid**: the same field at several levels, one Zarr store per level. In `nested` ordering the 4 children of a cell are contiguous, so coarsening is `reshape(-1, 4).mean(axis=1)`. Level 9 is ~3 M cells (~10 km horizontal resolution), level 5 is ~12 k cells (~100 km horizontal resolution).
+We store a **pyramid**: the same field at several levels, as one Icechunk repository per (model, resolution) with one group per level, `level_0` to `level_N`. In `nested` ordering the 4 children of a cell are contiguous, so coarsening a global source is `reshape(-1, 4).mean(axis=1)`. Level 9 is ~3 M cells, level 5 is ~12 k cells. A level's resolution is quoted as the square root of its cell area, 13 km at level 9 and 204 km at level 5. That number is not an edge length: on the sphere a cell is a curved quadrilateral whose shape depends on where it sits, and only its area is the same everywhere. At level 5 the east–west diagonal measures 313 km at the equator against 266 km north–south, and 233 km against 373 km at 41.8°, where the polar part of the projection begins.
+
+Regional sources (BARRA2, ICON-DREAM EU) cover part of the sphere, and their pyramid holds only the cells their domain touches: 140,594 of level 8's 786,432 for BARRA2 R2. Array position is then not the cell ID, coarsening groups by cell value instead of by position (`rbc/weather/regridding/regional.py`), and a reader maps cell IDs to positions through the group's `cell` coordinate.
+
+**A parent averages whatever children carry a value** (`MIN_VALID_FRACTION`, on both paths). At the edge of a regional domain, and under terrain for a pressure level, some children have no value, and a cell whose children are all missing is itself missing. Reading this needs care: a coarse cell at the domain edge is the average of the part the source covers, not of the whole cell. The alternative, the library's default of requiring half the children, erodes the coarse levels from the edge inward: measured on BARRA2 R2's January 2025, it left half of level 0 empty, which defeats `min_level` as the level every source can be compared on.
 
 ## 2. The environment
 
@@ -51,6 +55,8 @@ pip install -e ".[regrid]"
 
 [`environment_healpix.yml`](../environment_healpix.yml) holds every dependency with a compiled component; the `regrid` extra in `pyproject.toml` holds the pure-Python ones, including `grid-doctor` and `rbc` itself. pip treats the conda-installed packages as already satisfied and leaves them alone.
 
+`conda env create -f environment_healpix.yml` works too. It needs the `- nodefaults` entry in the file's channels, because conda otherwise adds its own `defaults` channels and `conda env create` takes neither `--override-channels` nor `-c` on the command line. micromamba never adds them.
+
 The `esmf=*=mpi_openmpi_*` pin selects a build variant rather than a version. esmpy's variants are matched to esmf's, so an unpinned pair can resolve to an MPI build of one and a serial build of the other, which then fail to load together. On a machine without MPI, use `esmf=*=nompi_*` for both.
 
 Check the result:
@@ -61,7 +67,7 @@ python -c "import esmpy, grid_doctor; print(esmpy.__version__)"
 
 ### 2.4 Activation inside a batch job
 
-This is what the environment block of [`regrid_to_healpix.slurm`](../scripts/weather/slurm/regrid_to_healpix.slurm) does:
+This is what the environment block of [`healpix_process_lsdf.sbatch`](../scripts/weather/healpix_process_lsdf.sbatch) does:
 
 ```bash
 module purge
@@ -127,7 +133,7 @@ Runtime split, measured on one block of a 10-level ICON variable: GRIB decode 47
 
 ## 6. The time axis
 
-A Zarr store is a directory of chunk files plus JSON metadata. One store per (model, resolution, level) holds *all* variables, and they **share a single `time` dimension**. The rest of this section follows from that.
+One group per (model, resolution, level) holds *all* variables, and they **share a single `time` dimension**. The rest of this section follows from that.
 
 ### 6.1 Normalizing the time stamps
 
@@ -157,7 +163,7 @@ More generally, binning a float-decoded quantity is unsafe at the bin boundaries
 
 ### 6.3 Reserve first, then fill
 
-A run creates the full time axis for every Zarr level *before* any worker starts, then workers only ever fill regions of it.
+A run creates the full time axis and the cell coordinates for every level *before* any worker starts, then workers only ever fill regions of it. The coordinator does that, never a worker: two forked sessions that create the same array cannot be merged.
 
 The reason is that **Zarr can only grow an array at the end.** Arrays are chunked by index: chunk *k* holds elements `[k·C, (k+1)·C)`. Appending adds new chunk files and bumps the shape, which costs O(new data). Prepending shifts every existing element's index, which invalidates the boundaries of *every chunk of every variable* in the store: a full rewrite, and not atomic.
 
@@ -177,7 +183,9 @@ This is the same mechanism seen from the other side. A new variable gets an arra
 - stamps *before* the store's range → genuinely out of order, regrid chronologically;
 - stamps *inside* the range but not on it → wrong clock, as in §6.1.
 
-A v2 of the dataset is planned on **Icechunk**, which versions chunk manifests instead of mutating a directory, so "insert earlier data" becomes a manifest rewrite rather than a data rewrite.
+Icechunk versions chunk manifests instead of mutating a directory, so "insert earlier data" is a manifest rewrite rather than a data rewrite. `Session.shift_array()` can do it in chunk units. The writer does not use it: the reserve above makes it unnecessary, and the refusal stays as a guard against a wrong clock.
+
+Manifests are per array, and without splitting every commit rewrites the whole manifest of each array it touches, so a run's manifest bytes grow with the square of its months. `repository_config()` splits them along `time`, 31 time chunks each, which is a month of hourly data. Measured over twelve monthly commits: 46,005 bytes with splitting against 145,310 without, and the gap widens with every further month.
 
 ## 7. Compression, and what "lossless" means here
 
@@ -215,13 +223,17 @@ In summary, storage is lossless with respect to the regridded field at the sourc
 
 ### 7.5 Chunking is part of compression
 
-Chunks are the unit of both compression and I/O: a reader pays for whole chunks. The layout targets ~64 MiB uncompressed per chunk, keeps vertical levels whole (there are few and they're read together), splits the `cell` dimension, and uses 24 timesteps per chunk. 24 divides every real month length (hourly months are multiples of 24, 20-minute months of 72), so a month written as one region starts on a chunk boundary and no read-modify-write is needed.
+Chunks are the unit of both compression and I/O: a reader pays for whole chunks. The layout keeps vertical levels whole (there are few and they're read together), uses 24 timesteps per chunk, and bounds the `cell` dimension two ways: by a budget of ~64 MiB uncompressed per chunk, and by a hard cap of 16,384 cells. 24 divides every real month length (hourly months are multiples of 24, 20-minute months of 72), so a month written as one region starts on a chunk boundary and no read-modify-write is needed.
+
+The cap is what makes regional and point queries affordable. From level 8 upwards the byte budget alone would make a chunk about 700,000 cells wide, and a query for one site then reads the whole chunk. Ten years over Germany at level 9 is 228 GiB that way, against 10.7 GiB at 16,384 cells. 16,384 is 4^7, so a chunk covers exactly one level-(N−7) parent cell and a disc query touches as few chunks as the pyramid allows.
+
+Narrowing costs nothing. Measured on BARRA2 R2, January 2025, 744 timesteps, levels 0 to 9, for temperature, wind and precipitation, 16,384 cells per chunk stores the same bytes as 560,472 (within 0.4 %) and writes about 20 % faster. A smooth field in nested ordering has its redundancy within a few thousand neighbouring cells, so zlib with shuffle finds as much in the narrow window as in the wide one.
 
 ## 8. Parallelism and resume
 
 - **Manager/worker.** One process owns the checkpoint and hands out keys; `ProcessPoolExecutor` + `as_completed` acts as the work queue, so a short 2-D variable never queues behind a long 3-D one.
 - **Single writer.** Only the manager writes `status.pickle`, and only after a worker's write returns. A worker that dies mid-write leaves its key unfinished, and a rerun redoes it, because writes are idempotent (same input, same output, same region).
-- **Locks only where state is shared.** Creating arrays and coordinates in a store is locked per level store; filling a region is not, because each variable owns its own chunks. Without the lock, several workers create the same shared coordinate at once and the run fails with `ContainsArrayError: An array exists at path 'crs'`.
+- **Forks instead of locks.** Each worker writes through a fork of the manager's session and returns it to be merged; only the manager commits, once per month. Two forks on the same chunk are not an error, the last merged one wins, which is why a worker owns its own variable. Shared arrays are created before the forks exist (§6.3), because creating the same array in two forks cannot be merged. One job at a time per repository.
 - **One failure doesn't strand the run.** A raising future is caught per task, logged with its key, and the other results still get recorded. If it escapes the `with` block instead, the pool's shutdown drains every queued task before the exception surfaces, and nothing is checkpointed for as long as that takes.
 
 ## 9. Running it
@@ -229,44 +241,74 @@ Chunks are the unit of both compression and I/O: a reader pays for whole chunks.
 With the `healpix` environment of §2 active, one source at a time:
 
 ```bash
-python -m scripts.weather.build_healpix_pyramid \
+python -m scripts.weather.healpix_process \
+    --release v0.1.0 \
     --sources barra2_r2 \
     --workers 12 \
     -o block_memory_mb=8192 \
     -y 2010
 ```
 
-Without `-m` it does every month of `-y`, and without `--variables` it regrids whatever it finds on disk for each month. Size `--workers` against `block_memory_mb` rather than against core count: each worker carries its own block budget, roughly 20 GB peak at 8192.
+`--release` is required and names the release the run writes: it tags every repository the run completes and suffixes the STAC Collection (§10). A release that is already tagged writes nothing, so raise it for new data.
 
-On Slurm there is one script for every source, which takes the source from the environment:
+Without `-m` the run does every month of `-y`, and without `-v` it regrids whatever it finds on disk for each month. Size `--workers` against `block_memory_mb` rather than against core count: each worker carries its own block budget, roughly 20 GB peak at 8192.
+
+`--dry-run` resolves tasks and weights without writing, `--no-resume` ignores the checkpoint and redoes every task of the selection, and `--no-publish` keeps the release local (§10).
+
+Per-source levels come from the config and are overridden like any other value, e.g. `-o healpix_min_level=5 -o healpix_max_level.era5=7`.
+
+### 9.1 On Slurm
+
+One script serves every source, which it takes from the environment:
 
 ```bash
-mkdir -p logs/slurm
-sbatch --export=ALL,SOURCE=barra2_r2 scripts/weather/slurm/regrid_to_healpix.slurm
+RELEASE=v0.1.0 SOURCES=barra2_r2 bash scripts/weather/healpix_process_lsdf.sbatch
 ```
 
-Everything else has a default, and Slurm's own flags override the `#SBATCH` ones, which is how a heavier source gets more room:
+Run it with `bash`: it creates `logs/`, then submits itself with its Slurm log there. Everything else has a default, overridden the same way, which is how a heavier source gets more room:
 
 ```bash
-sbatch --export=ALL,SOURCE=icon_dream_global,YEARS="2010 2011",WORKERS=17 \
-       --time=48:00:00 --job-name=healpix-icon \
-       scripts/weather/slurm/regrid_to_healpix.slurm
+RELEASE=v0.1.0 SOURCES=icon_dream_global YEARS="2010 2011" WORKERS=17 \
+    TIME_LIMIT=48:00:00 bash scripts/weather/healpix_process_lsdf.sbatch
 ```
 
 | variable | default | notes |
 |---|---|---|
-| `SOURCE` | none | required; the job exits 1 without it |
+| `RELEASE` | none | required, `v<major>.<minor>.<patch>` |
+| `SOURCES` | none | required, space-separated list |
 | `YEARS` | `2010` | space-separated list |
 | `MONTHS` | every month | space-separated, zero-padded |
+| `VARIABLES` | every variable | space-separated canonical names |
 | `WORKERS` | `12` | processes in the pool |
 | `BLOCK_MEMORY_MB` | `8192` | per-worker block budget |
+| `PUBLISH` | `yes` | `no` passes `--no-publish` |
+| `TIME_LIMIT` | `24:00:00` | wall clock, for this job and its successors |
 | `CONDA_ENV` | `healpix` | environment to activate |
+| `LSDF`, `RAW`, `RESOURCES`, `ENERGYBENCH`, `WORK` | under `/lsdf/kit/scc/projects/renewbench` | the paths passed on with `-o` |
 
-**The job re-submits itself.** `--signal=B:USR1@600` tells Slurm to signal the batch shell ten minutes before the time limit; the handler launches an identical job with the same source, years and workers, then exits. Since the checkpoint records every finished `(year, month, variable)` key, the successor skips what its predecessor completed. A regrid that outlasts the queue's time limit therefore finishes without anyone resubmitting it.
+**The job re-submits itself.** `--signal=B:USR1@600` tells Slurm to signal the batch shell ten minutes before the time limit; the handler submits an identical job with the same release, sources, years and workers, then exits. Since the checkpoint records every finished `(year, month, variable)` key, the successor skips what its predecessor completed, and a regrid that outlasts the queue's time limit finishes without anyone resubmitting it. The successor is submitted as the predecessor gives up, never beside it, because a repository takes one writer at a time (§8). The month in flight when the signal arrives goes with the session and is regridded again, as a key is recorded only once its month is committed (§6.3).
 
-## 10. Other things worth knowing
+## 10. Publishing a release
+
+A source is published when, and only when, its whole run finished: no key of the selection is still pending and no month of it was without raw data. Until then the repository is written and the checkpoint recorded, but nothing is tagged, and the run ends by naming what is missing. The next source is processed regardless, so one source's gap does not stop the others.
+
+What happens once a source is complete:
+
+1. The branch is tagged with the release. The tag is what the release's readers see, and it is what makes a rerun of the same release a no-op.
+2. The repository is read back at that tag, which is where the STAC records get their levels, variables, vertical coordinates, time span and bounding box from. They describe what is stored, not what the run meant to store.
+3. One Item per level and one Collection over them are built, validated against the real STAC schemas, and written to `<dst_dir_proc>/stac/<collection id>/` as a static catalog.
+4. On the LSDF route the records are moved into `lsdf.dst_dir_inbox`, which the VM publishes from within minutes. On the S3 route they go to the STAC API directly. With `--no-publish` step 4 is skipped and the JSON stays local.
+
+The Collection is `<model>-<resolution>__<release>`, e.g. `barra2_r2-pt1h__v0.1.0`, and its Items are `<model>-<resolution>-level_<N>`. Each Item names its level's group in the repository, and describes it as a datacube: its dimensions (`time`, `cell`, and the vertical coordinate where there is one), its variables, and the level's cell count and extent.
+
+The repository itself is written where the publishing config points, under the prefix `weather/<model_name>/<resolution>/repository`, with the resolution as an ISO 8601 duration (`PT1H`, `PT20M`). With `--no-publish` it lands in the run's work directory instead, at `<paths.dst_dir_proc>/icechunk/<model_name>/<resolution>/repository`. The YAML's `dst_dir_proc` is a local default; the batch job points it at the release's own directory. Logs go to `<dst_dir_proc>/logs/`.
+
+`barra2_c2` and `barra2_c2_20min` share one `model_name` and one set of weights, and differ in their resolution, so they are two repositories and two Collections under one model.
+
+The publishing config is the shared [`configs/publish/publish.yaml`](../configs/publish/publish.yaml), described in the [usage guide](guide_usage.md).
+
+## 11. Other things worth knowing
 
 - **`min_level` is a contract**, shared by every source: whatever their native resolution, all of them land on one common coarse level, so any two sources can be compared there. `max_level` is chosen per source, near its native resolution.
 - **Variables are renamed to canonical names** at load (`t2m`/`tas` → `2m_temperature`). Everything downstream (store keys, checkpoint keys, CLI arguments) uses the canonical name.
 - **Vertical coordinates are structural.** A store holds one coordinate array per dimension name, so variables with different level sets get numbered siblings (`level`, `level_1`). ICON's turbulent kinetic energy lives on 11 *interfaces* where other 3-D fields live on 10 *layers*, which is a real distinction and not an off-by-one.
-- **STAC item emission** is currently a no-op hook, reserved for the catalog phase.

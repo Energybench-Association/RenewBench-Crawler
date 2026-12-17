@@ -516,6 +516,36 @@ class TestRegridChunk:
 
 
 # ----------------------------------
+# Barra2Regridder.covered_cells
+# ----------------------------------
+class TestCoveredCells:
+    """Tests for Barra2Regridder.covered_cells()."""
+
+    def test_comes_from_the_weight_file_not_the_whole_sphere(
+        self, base_args: dict
+    ) -> None:
+        """BARRA2's domain covers part of a level, and the store reserves that part.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for Barra2Regridder.
+        """
+        rg = Barra2Regridder(model="C2", **base_args)
+        sentinel = {4: "cells"}
+
+        with (
+            patch.object(rg, "_resolve_weights", return_value=Path("w.nc")),
+            patch(
+                "rbc.weather.regridding.barra2.cells_from_weights",
+                return_value=sentinel,
+            ) as mock_cells,
+        ):
+            result = rg.covered_cells([4, 5])
+
+        mock_cells.assert_called_once_with(Path("w.nc"), [4, 5])
+        assert result is sentinel
+
+
+# ----------------------------------
 # Barra2Regridder._variable_mapping
 # ----------------------------------
 class TestVariableMapping:

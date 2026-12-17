@@ -11,6 +11,7 @@ import pytest
 import xarray as xr
 
 from rbc.weather.regridding.base import GridRegridder
+from rbc.weather.regridding.regional import MIN_VALID_FRACTION
 
 
 # ----------------------------------
@@ -674,6 +675,7 @@ class TestRegridChunk:
             max_level=rg.max_level,
             min_level=rg.min_level,
             weights_path=weights,
+            min_valid_fraction=MIN_VALID_FRACTION,
         )
 
 
@@ -703,3 +705,67 @@ class TestWriteHooks:
         rg._quantization_steps["var_a"] = 2**-10
 
         assert rg.quantization_step("var_a") == 2**-10
+
+
+# ----------------------------------
+# GridRegridder.covered_cells / _resolve_weights
+# ----------------------------------
+class TestCoveredCells:
+    """Tests for GridRegridder.covered_cells()."""
+
+    def test_a_global_source_covers_every_cell_of_each_level(
+        self, base_args: dict
+    ) -> None:
+        """The default is the whole level, which is what a global source writes.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+
+        cells = rg.covered_cells([1, 2])
+
+        assert list(cells[1]) == list(range(12 * 4))
+        assert cells[2].size == 12 * 4**2
+
+
+class TestResolveWeights:
+    """Tests for GridRegridder._resolve_weights()."""
+
+    def test_a_grid_file_source_needs_no_source_data(self, base_args: dict) -> None:
+        """With a grid file the weights come from it, so no task is opened.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(grid_path=Path("grid.nc"), **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("w.nc")) as mock_w,
+            patch.object(rg, "_load_source_chunk") as mock_load,
+        ):
+            assert rg._resolve_weights() == Path("w.nc")
+
+        mock_load.assert_not_called()
+        assert mock_w.call_count == 1
+
+    def test_a_lat_lon_source_resolves_them_from_its_first_task(
+        self, base_args: dict
+    ) -> None:
+        """Without a grid file the weights follow from the source's own coordinates.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = ["temperature"]
+        rg = _ConcreteRegridder(tasks=[(2025, "01"), (2025, "02")], **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("w.nc")),
+            patch.object(
+                rg, "_load_source_chunk", return_value=rg._source_ds
+            ) as mock_load,
+        ):
+            assert rg._resolve_weights() == Path("w.nc")
+
+        mock_load.assert_called_once_with((2025, "01"), "temperature")
