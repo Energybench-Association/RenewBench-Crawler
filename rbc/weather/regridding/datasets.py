@@ -50,7 +50,7 @@ def _lineage(grid: str) -> str:
 
 
 ERA5 = WeatherDatasetInfo(
-    model="era5",
+    model="era5_global",
     model_long="ERA5 global reanalysis (ECMWF)",
     source_grid="regular lat/lon, 0.25 degrees",
     native_resolution="PT1H",
@@ -254,7 +254,7 @@ class WeatherSource:
 # "barra2_c2" and "barra2_c2_20min" deliberately share one model_name: the same model
 # and grid, sampled at two resolutions, so one repository each but one weight cache.
 WEATHER_SOURCES: dict[str, WeatherSource] = {
-    "era5": WeatherSource("era5", "1h", ERA5),
+    "era5_global": WeatherSource("era5_global", "1h", ERA5),
     "barra2_r2": WeatherSource("barra2_r2", "1h", BARRA2_R2),
     "barra2_c2": WeatherSource("barra2_c2", "1h", BARRA2_C2),
     "barra2_c2_20min": WeatherSource(

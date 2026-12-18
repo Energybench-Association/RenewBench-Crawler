@@ -482,12 +482,15 @@ def test_weather_items_describe_each_level_and_its_group() -> None:
     assert "icechunk:group" not in coll["assets"]["data"]
 
     props = fine["properties"]
-    assert props["weather:healpix_level"] == 8
-    assert props["weather:healpix_order"] == "nested"
-    assert props["weather:n_cells"] == 140_594
-    assert props["weather:grid_id"] == "healpix_nside256"
-    assert props["weather:grid_label"] == "gr"
-    assert props["weather:source_grid"] == "rotated lat/lon, 0.11 degrees"
+    assert props["healpix:level"] == 8
+    assert props["healpix:order"] == "nested"
+    assert props["healpix:n_cells"] == 140_594
+    # What the dataset is stays on the Collection, and nothing is repeated here
+    assert [key for key in props if key.startswith(("healpix:", "weather:"))] == [
+        "healpix:level",
+        "healpix:order",
+        "healpix:n_cells",
+    ]
     assert props["start_datetime"] == "2024-01-01T00:00:00Z"
     assert props["end_datetime"] == "2024-01-02T23:00:00Z"
     assert props["title"] == "BARRA2 R2 hourly reanalysis on HEALPix level 8"
@@ -523,11 +526,9 @@ def test_weather_collection_describes_the_finest_level() -> None:
     """Happy path: the Collection summarizes the levels and holds the finest one's cube."""
     coll, items = _weather_built()
 
-    assert coll["summaries"]["weather:healpix_level"] == [7, 8]
-    assert coll["summaries"]["weather:variables"] == [
-        "1.5m_temperature",
-        "air_temperature",
-    ]
+    assert coll["summaries"] == {"healpix:level": {"minimum": 7, "maximum": 8}}
+    assert coll["weather:source_grid"] == "rotated lat/lon, 0.11 degrees"
+    assert coll["weather:native_resolution"] == "PT1H"
     assert coll["cube:dimensions"]["cell"]["extent"] == [7, 786_425]  # level 8's
     assert sorted(coll["cube:variables"]) == ["1.5m_temperature", "air_temperature"]
     assert coll["extent"]["spatial"]["bbox"] == [SUMMARY.bbox]
@@ -540,7 +541,7 @@ def test_weather_collection_describes_the_finest_level() -> None:
             "concepts": [{"id": "weather"}],
         },
         {
-            "scheme": "https://energybench.org/models",
+            "scheme": "https://energybench.org/weather-models",
             "concepts": [
                 {
                     "id": "barra2_r2",
@@ -580,8 +581,10 @@ def test_a_global_source_has_no_country_themes() -> None:
 
     assert [theme["scheme"] for theme in coll["themes"]] == [
         "https://energybench.org/domains",
-        "https://energybench.org/models",
+        "https://energybench.org/weather-models",
     ]
+    # Which sources reach a place is read from the extent, not from the themes
+    assert coll["extent"]["spatial"]["bbox"] == [SUMMARY.bbox]
 
 
 @pytest.mark.parametrize(

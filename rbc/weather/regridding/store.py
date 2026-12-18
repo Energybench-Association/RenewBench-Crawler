@@ -448,7 +448,8 @@ class HealpixZarrWriter:
         Args:
             session (SessionLike): The coordinator's writable session.
             times (pd.DatetimeIndex): Every timestamp the run will write.
-            levels (Iterable[int]): HEALPix levels to reserve.
+            levels (Iterable[int]): HEALPix levels to reserve. The finest of
+                them is the one the regrid produces, the rest are coarsened.
             cells (Mapping[int, np.ndarray] | None): Which cells each level
                 holds, from the regridder's `covered_cells()`. A regional
                 source's pyramid covers only part of a level, and the group
@@ -460,12 +461,19 @@ class HealpixZarrWriter:
             ValueError: If a group already holds timestamps after `times`,
                 which would need inserting rather than appending.
         """
-        for level in levels:
+        wanted = sorted(levels)
+        for level in wanted:
             group = level_group(level)
-            axis = xr.Dataset(
-                coords={"time": times},
-                attrs={"healpix_level": level, "healpix_order": HEALPIX_ORDER},
-            )
+            attrs: dict[str, object] = {
+                "healpix_level": level,
+                "healpix_order": HEALPIX_ORDER,
+            }
+            # Where the level's values come from: the finest is the remap itself,
+            # each coarser one the mean of its four children one level up. Same
+            # attribute grid-doctor sets on a coarsened dataset.
+            if level < wanted[-1]:
+                attrs["grid_doctor_coarsened_from_level"] = level + 1
+            axis = xr.Dataset(coords={"time": times}, attrs=attrs)
             if self._group_exists(session, group):
                 self._extend_time_axis(session, group, self._open(session, group), axis)
                 continue

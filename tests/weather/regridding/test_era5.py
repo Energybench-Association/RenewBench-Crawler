@@ -48,7 +48,7 @@ def base_args(tmp_path: Path) -> dict:
     raw_dir.mkdir()
     return {
         "raw_dir": raw_dir,
-        "source_name": "era5",
+        "source_name": "era5_global",
         "weights_cache_dir": Path(tmp_path, "weights_cache"),
         "checkpoint_path": Path(tmp_path, "status.pickle"),
         "min_level": 4,

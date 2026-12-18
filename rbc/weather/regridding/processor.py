@@ -48,7 +48,7 @@ from rbc.weather.utils import checkpoint_path, weights_cache_dir
 
 # Which regridder serves a source, and the "model" kwarg the shared classes need
 _REGRIDDERS: dict[str, tuple[type[GridRegridder], dict]] = {
-    "era5": (Era5Regridder, {}),
+    "era5_global": (Era5Regridder, {}),
     "barra2_r2": (Barra2Regridder, {"model": "R2"}),
     "barra2_c2": (Barra2Regridder, {"model": "C2"}),
     "barra2_c2_20min": (Barra2Regridder, {"model": "C2_20min"}),

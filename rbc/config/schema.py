@@ -3,6 +3,7 @@
 Schema definitions for different data sources.
 """
 
+import os
 from pathlib import Path
 from typing import Literal, Type
 
@@ -412,6 +413,25 @@ class PublishLsdf(BaseModel):
     dst_dir_inbox: Path
 
 
+def _can_be_created(path: Path) -> bool:
+    """Say whether a directory exists or could be made, without making it.
+
+    The writer creates its own directories, so what matters is not that `path` is
+    there but that something above it is and takes a write. An unmounted LSDF fails
+    this: nothing under the mount point exists, and the root above it takes nothing.
+
+    Args:
+        path (Path): The directory a run would write into.
+
+    Returns:
+        bool: True if `path` or its nearest existing parent is writable.
+    """
+    for candidate in [path, *path.parents]:
+        if candidate.exists():
+            return os.access(candidate, os.W_OK)
+    return False
+
+
 class PublishS3(BaseModel):
     """The S3 route: write over S3, publish to the STAC API directly.
 
@@ -460,10 +480,15 @@ class PublishConfig(BaseModel):
     chunks: PublishChunks = PublishChunks()
 
     def check_publishable(self) -> None:
-        """Check the URLs publishing on the chosen route needs hold real values.
+        """Check that publishing on the chosen route can work before anything is read.
+
+        The LSDF route writes into a mounted filesystem, so its directories are
+        checked here rather than at the `mkdir` deep inside the writer, where the
+        failure reads as a missing parent somewhere under the mount point.
 
         Raises:
-            ValueError: If any of them still holds its placeholder, naming them all.
+            ValueError: If a URL still holds its placeholder, naming them all, or if
+                the LSDF route's directories are not writable here.
         """
         urls = {"url_public": self.url_public}
         if self.route == "s3":
@@ -476,6 +501,22 @@ class PublishConfig(BaseModel):
                 f"Publishing needs real values for {unset} (pass them with -o "
                 f"key=value or a local config), or run with --no-publish."
             )
+
+        if self.route == "lsdf":
+            directories = {
+                "lsdf.dst_dir_data": self.lsdf.dst_dir_data,
+                "lsdf.dst_dir_inbox": self.lsdf.dst_dir_inbox,
+            }
+            if closed := [
+                f"{name}='{path}'"
+                for name, path in directories.items()
+                if not _can_be_created(path)
+            ]:
+                raise ValueError(
+                    f"Publishing on the 'lsdf' route writes to {closed}, which cannot "
+                    "be written here. Mount the LSDF, pass another path with "
+                    "-o key=value, or run with --no-publish."
+                )
 
 
 # ----------------------------------

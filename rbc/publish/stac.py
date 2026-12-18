@@ -814,13 +814,15 @@ class WeatherStacBuilder:
                 "concepts": [{"id": "weather"}],
             },
             {
-                "scheme": "https://energybench.org/models",
+                "scheme": "https://energybench.org/weather-models",
                 "concepts": [
                     {"id": self.dataset.model, "title": self.dataset.model_long}
                 ],
             },
         ]
-        # A global source covers no particular country, and STAC forbids empty lists
+        # These two carry the domain the producer declares, not what the data covers:
+        # which sources reach a place is a bounding box query on the spatial extent.
+        # A source that declares nothing is left out, and STAC forbids an empty list.
         if self.dataset.countries:
             themes.append(
                 {
@@ -868,9 +870,14 @@ class WeatherStacBuilder:
                     ]
                 },
             },
+            # What the dataset is, once, instead of on each of its levels
+            "weather:source_grid": self.dataset.source_grid,
+            "weather:native_resolution": self.dataset.native_resolution,
             "summaries": {
-                "weather:healpix_level": [lv.level for lv in levels],
-                "weather:variables": sorted({v.name for v in summary.variables}),
+                "healpix:level": {
+                    "minimum": levels[0].level,
+                    "maximum": levels[-1].level,
+                }
             },
             "cube:dimensions": dimensions,
             "cube:variables": variables,
@@ -931,16 +938,14 @@ class WeatherStacBuilder:
             "created": created,
             "title": f"{self.dataset.title} on HEALPix level {level.level}",
             "version": self.release,
-            "weather:healpix_level": level.level,
-            "weather:healpix_order": summary.order,
-            "weather:n_cells": level.n_cells,
-            "weather:variables": sorted(level.variables),
-            # The grid vocabulary DKRZ's catalogs use, under this prefix until a
-            # weather extension is published: Nside, and "gr" for regridded (CMIP).
-            "weather:grid_id": f"healpix_nside{2**level.level}",
-            "weather:grid_label": "gr",
-            "weather:source_grid": self.dataset.source_grid,
-            "weather:native_resolution": self.dataset.native_resolution,
+            # The level's grid, as the store's own CF grid mapping describes it.
+            # Nothing else: the variables are in "cube:variables", the Nside is
+            # 2**level, and what the dataset is stays on the Collection.
+            "healpix:level": level.level,
+            "healpix:order": summary.order,
+            # Not the level's 12 * 4**level cells: a regional source holds only
+            # those its domain touches, and the cell extent gives the ID range.
+            "healpix:n_cells": level.n_cells,
             "cube:dimensions": dimensions,
             "cube:variables": variables,
         }

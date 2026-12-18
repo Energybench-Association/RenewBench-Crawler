@@ -289,7 +289,7 @@ class TestRelease:
 
         folder = Path(cfg.paths.dst_dir_proc, "stac", f"{SOURCE}-pt1h__{RELEASE}")
         collection = json.loads(Path(folder, "collection.json").read_text())
-        assert collection["summaries"]["weather:healpix_level"] == [0, 1]
+        assert collection["summaries"]["healpix:level"] == {"minimum": 0, "maximum": 1}
         assert collection["extent"]["spatial"]["bbox"] == [WORLD_BBOX]
         assert sorted(p.stem for p in Path(folder, "items").iterdir()) == [
             f"{SOURCE}-pt1h-level_0",
@@ -299,8 +299,8 @@ class TestRelease:
         item = json.loads(
             Path(folder, "items", f"{SOURCE}-pt1h-level_1.json").read_text()
         )
-        assert item["properties"]["weather:n_cells"] == 48
-        assert item["properties"]["weather:variables"] == ["temperature"]
+        assert item["properties"]["healpix:n_cells"] == 48
+        assert list(item["properties"]["cube:variables"]) == ["temperature"]
         assert item["assets"]["data"]["icechunk:group"] == "level_1"
         # not published, so the asset names the local repository
         assert item["assets"]["data"]["href"].endswith("repository")
@@ -441,7 +441,7 @@ class TestSelection:
                 release=RELEASE,
                 publish_cfg=publish_cfg,
                 years=[2025],
-                sources=["era5"],
+                sources=["era5_global"],
                 publish=False,
             )
 

@@ -255,7 +255,7 @@ Without `-m` the run does every month of `-y`, and without `-v` it regrids whate
 
 `--dry-run` resolves tasks and weights without writing, `--no-resume` ignores the checkpoint and redoes every task of the selection, and `--no-publish` keeps the release local (§10).
 
-Per-source levels come from the config and are overridden like any other value, e.g. `-o healpix_min_level=5 -o healpix_max_level.era5=7`.
+Per-source levels come from the config and are overridden like any other value, e.g. `-o healpix_min_level=5 -o healpix_max_level.era5_global=7`.
 
 ### 9.1 On Slurm
 
@@ -301,14 +301,50 @@ What happens once a source is complete:
 
 The Collection is `<model>-<resolution>__<release>`, e.g. `barra2_r2-pt1h__v0.1.0`, and its Items are `<model>-<resolution>-level_<N>`. Each Item names its level's group in the repository, and describes it as a datacube: its dimensions (`time`, `cell`, and the vertical coordinate where there is one), its variables, and the level's cell count and extent.
 
+Beyond the published extensions, an Item carries three fields and a Collection two:
+
+| Field | Where | Value |
+|---|---|---|
+| `healpix:level` | Item | The level, which is also the group it names |
+| `healpix:order` | Item | The cell ordering, always `nested` |
+| `healpix:n_cells` | Item | How many cells the level holds. A regional source holds fewer than the level's `12 * 4**level`, and the `cell` dimension's extent is the ID range, not a count |
+| `weather:source_grid` | Collection | The grid the source itself is on |
+| `weather:native_resolution` | Collection | The source's own time step |
+
+Everything else a reader needs is in a standard field: the variables with their units and dimensions in `cube:variables`, the pyramid's span in `summaries.healpix:level`, the remap and the coarsening rule in the processor provider's `processing:lineage`. The grid fields mirror the CF grid mapping the store itself carries, so a record and its data cannot disagree (§11).
+
 The repository itself is written where the publishing config points, under the prefix `weather/<model_name>/<resolution>/repository`, with the resolution as an ISO 8601 duration (`PT1H`, `PT20M`). With `--no-publish` it lands in the run's work directory instead, at `<paths.dst_dir_proc>/icechunk/<model_name>/<resolution>/repository`. The YAML's `dst_dir_proc` is a local default; the batch job points it at the release's own directory. Logs go to `<dst_dir_proc>/logs/`.
 
 `barra2_c2` and `barra2_c2_20min` share one `model_name` and one set of weights, and differ in their resolution, so they are two repositories and two Collections under one model.
 
 The publishing config is the shared [`configs/publish/publish.yaml`](../configs/publish/publish.yaml), described in the [usage guide](guide_usage.md).
 
+### 10.1 What a repository keeps
+
+Nothing in the pipeline deletes anything. Every release stays readable at its tag, and a later release adds snapshots instead of replacing them. Chunks are content-addressed, so a release that rewrites a month it already holds costs the new chunks only.
+
+Cleaning up is a separate, manual operation and has one hard requirement. `Repository.expire_snapshots(older_than)` marks snapshots unreachable, and `Repository.garbage_collect(delete_object_older_than)` then deletes the objects no reachable snapshot refers to. The cutoff must lie before the start of the longest write session that can still be running, or the collector deletes chunks a worker has written and not yet committed. A batch job may run for 24 hours (§9.1), so the cutoff belongs several days in the past, and no collection may run while a job writes. Run it with `dry_run=True` first; it reports what it would delete.
+
+### 10.2 Order of magnitude on disk
+
+Measured on the full-level January runs, temperature stores at 1.0 to 1.5 bytes per value, including the pyramid, with `zlib` level 1 and shuffle. The noisier fields compress worse, so 2 bytes per value is the figure to plan with. A pyramid from level 0 holds about 4/3 of the top level's cells.
+
+One year of one source, at 2 bytes per value and its default variable set:
+
+| Source | Fields | L8 | L9 | L10 | L11 |
+|---|---|---|---|---|---|
+| `barra2_r2` | 49 | 0.16 TB | **0.64 TB** | | |
+| `barra2_c2` | 54 | 0.05 TB | 0.18 TB | 0.72 TB | **2.89 TB** |
+| `barra2_c2_20min` | 54 | 0.14 TB | 0.54 TB | 2.16 TB | **8.66 TB** |
+| `era5_global` | 33 | **0.61 TB** | | | |
+| `icon_dream_global` | 97 | 1.78 TB | **7.13 TB** | | |
+| `icon_dream_eu` | 97 | 0.10 TB | 0.38 TB | **1.54 TB** | |
+
+Bold is the `max_level` configured in [`configs/weather/regrid_healpix.yaml`](../configs/weather/regrid_healpix.yaml). A field is one variable on one vertical level, so a 3-D variable counts once per level. The full matrix over the sources' own time spans (BARRA2 from 1979, ERA5 from 1940, ICON-DREAM from 2010) is several hundred terabytes, which no quota here carries. Each release's selection of years, variables and levels is therefore a sizing decision, and each level costs four times its predecessor.
+
 ## 11. Other things worth knowing
 
 - **`min_level` is a contract**, shared by every source: whatever their native resolution, all of them land on one common coarse level, so any two sources can be compared there. `max_level` is chosen per source, near its native resolution.
 - **Variables are renamed to canonical names** at load (`t2m`/`tas` → `2m_temperature`). Everything downstream (store keys, checkpoint keys, CLI arguments) uses the canonical name.
 - **Vertical coordinates are structural.** A store holds one coordinate array per dimension name, so variables with different level sets get numbered siblings (`level`, `level_1`). ICON's turbulent kinetic energy lives on 11 *interfaces* where other 3-D fields live on 10 *layers*, which is a real distinction and not an off-by-one.
+- **The grid is described in the data**, as DKRZ's HEALPix stores describe theirs. Each group carries `healpix_level`, `healpix_nside` and `healpix_order`, plus `grid_doctor_coarsened_from_level` on every level below the finest, and holds a scalar `crs` variable with `grid_mapping_name: healpix` that each variable points at through `grid_mapping`. A reader needs no catalog to know what grid it has.

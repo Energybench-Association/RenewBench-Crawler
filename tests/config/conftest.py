@@ -66,7 +66,7 @@ def source_configs(tmp_path: Path) -> dict:
             },
             "healpix_min_level": 4,
             "healpix_max_level": {
-                "era5": 7,
+                "era5_global": 7,
                 "barra2_r2": 8,
                 "barra2_c2": 10,
                 "barra2_c2_20min": 10,

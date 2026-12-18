@@ -252,6 +252,11 @@ class TestReserveLevels:
             assert opened.attrs["healpix_order"] == "nested"
             assert not opened.data_vars  # variables arrive with their first write
 
+        # Where each level's values come from: the finest is the regrid itself
+        assert _open(session, 4).attrs["grid_doctor_coarsened_from_level"] == 5
+        assert _open(session, 5).attrs["grid_doctor_coarsened_from_level"] == 6
+        assert "grid_doctor_coarsened_from_level" not in _open(session, 7).attrs
+
     def test_reserving_again_leaves_the_axis_alone(
         self, writer: HealpixZarrWriter, repo: ic.Repository
     ) -> None:

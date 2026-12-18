@@ -4,7 +4,7 @@ paths:
   resources_dir: /lsdf/kit/scc/projects/renewbench/regrid_resources/
 healpix_min_level: 0
 healpix_max_level:
-  era5: 8
+  era5_global: 8
   barra2_r2: 9
   barra2_c2: 11
   barra2_c2_20min: 11
