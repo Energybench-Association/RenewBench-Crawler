@@ -115,7 +115,7 @@ def parse_arguments() -> Namespace:
         help=(
             "Override YAML config values (supports nested keys), one -o per value. "
             "Example: -o paths.dst_dir_raw=/your/raw/path/ "
-            "-o paths.dst_dir_proc=/your/proc/path/ -o healpix_max_level.era5=7"
+            "-o paths.dst_dir_proc=/your/proc/path/ -o healpix_max_level.era5_global=7"
         ),
     )
     return parser.parse_args()

@@ -282,9 +282,21 @@ RELEASE=v0.1.0 SOURCES=icon_dream_global YEARS="2010 2011" WORKERS=17 \
 | `WORKERS` | `12` | processes in the pool |
 | `BLOCK_MEMORY_MB` | `8192` | per-worker block budget |
 | `PUBLISH` | `yes` | `no` passes `--no-publish` |
+| `DRY_RUN` | `no` | `yes` passes `--dry-run`: tasks and weights are resolved, nothing is written |
+| `EXTRA_OPTS` | empty | further `-o key=value`, space separated, no commas; passed last, so they win over the settings above |
 | `TIME_LIMIT` | `24:00:00` | wall clock, for this job and its successors |
 | `CONDA_ENV` | `healpix` | environment to activate |
 | `LSDF`, `RAW`, `RESOURCES`, `ENERGYBENCH`, `WORK` | under `/lsdf/kit/scc/projects/renewbench` | the paths passed on with `-o` |
+
+`DRY_RUN` and `EXTRA_OPTS` test the setup before the real run. A dry run goes through the queue like everything else, because it resolves the weights and *computes* them where there are none, which does not belong on a login node. `EXTRA_OPTS` caps a probe at a lower level without editing the script, which costs a quarter of the data per level:
+
+```bash
+RELEASE=v0.0.1 SOURCES=barra2_r2 MONTHS=01 PUBLISH=no \
+    EXTRA_OPTS="healpix_max_level.barra2_r2=6" \
+    bash scripts/weather/healpix_process_lsdf.sbatch
+```
+
+A probe run takes a release of its own, never the one that will be published: a tagged release is never regridded again, only described again (§10). Afterwards its `status.pickle` under `<RESOURCES>/<model_name>/<time_res>/` has to go, or the release run skips the months it probed while the published repository lacks them, and the completeness gate sees nothing wrong because `pending_keys()` is empty by then.
 
 **The job re-submits itself.** `--signal=B:USR1@600` tells Slurm to signal the batch shell ten minutes before the time limit; the handler submits an identical job with the same release, sources, years and workers, then exits. Since the checkpoint records every finished `(year, month, variable)` key, the successor skips what its predecessor completed, and a regrid that outlasts the queue's time limit finishes without anyone resubmitting it. The successor is submitted as the predecessor gives up, never beside it, because a repository takes one writer at a time (§8). The month in flight when the signal arrives goes with the session and is regridded again, as a key is recorded only once its month is committed (§6.3).
 
