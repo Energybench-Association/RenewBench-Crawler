@@ -373,13 +373,32 @@ def test_drop_stac_replaces_a_waiting_release(tmp_path: Path) -> None:
 
     assert folder == Path(tmp_path, coll["id"])
     assert sorted(p.stem for p in Path(folder, "items").iterdir()) == ["op_a", "op_b"]
-    assert not any(Path(tmp_path, ".incoming").iterdir())
+    # nothing of the staging is left, not even the directory it happened in
+    assert not Path(tmp_path, ".incoming").exists()
+    assert [p.name for p in Path(tmp_path).iterdir()] == [coll["id"]]
+
+
+def test_drop_stac_keeps_a_concurrent_staging(tmp_path: Path) -> None:
+    """Happy path: a release staged next to this one keeps the staging directory.
+
+    Args:
+        tmp_path (Path): Pytest-provided temporary directory.
+    """
+    coll, items = _built()
+    other = Path(tmp_path, ".incoming", "another-collection")
+    other.mkdir(parents=True)
+
+    stac.drop_stac(tmp_path, coll, items)
+
+    assert other.exists()
 
 
 WEATHER_INFO = stac.WeatherDatasetInfo(
     model="barra2_r2",
     model_long="BARRA2 regional reanalysis for Australia (R2)",
-    title="BARRA2 R2 {tres_verbose} reanalysis",
+    # Every weather dataset's title ends in "on HEALPix", as the real ones do:
+    # the Item adds only its level to it.
+    title="BARRA2 R2 {tres_verbose} reanalysis on HEALPix",
     description="{Tres_verbose} test data.",
     license="CC-BY-4.0",
     license_url="https://creativecommons.org/licenses/by/4.0/",
@@ -494,6 +513,7 @@ def test_weather_items_describe_each_level_and_its_group() -> None:
     assert props["start_datetime"] == "2024-01-01T00:00:00Z"
     assert props["end_datetime"] == "2024-01-02T23:00:00Z"
     assert props["title"] == "BARRA2 R2 hourly reanalysis on HEALPix level 8"
+    assert props["title"].count("HEALPix") == 1
     assert fine["bbox"] == SUMMARY.bbox
     assert fine["geometry"]["coordinates"][0][0] == [112.0, -45.0]
     assert {link["rel"] for link in fine["links"]} == {"collection", "parent", "root"}
@@ -569,7 +589,7 @@ def test_weather_texts_name_the_resolution() -> None:
     info = WEATHER_INFO.for_resolution("PT20M")
 
     assert isinstance(info, stac.WeatherDatasetInfo)
-    assert info.title == "BARRA2 R2 20-minute reanalysis"
+    assert info.title == "BARRA2 R2 20-minute reanalysis on HEALPix"
     assert info.source_grid == WEATHER_INFO.source_grid
     assert info.native_resolution == "PT1H"  # the source's own, not the repository's
 

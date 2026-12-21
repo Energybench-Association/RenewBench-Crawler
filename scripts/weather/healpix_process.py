@@ -126,9 +126,16 @@ def main() -> None:
     args = parse_arguments()
     overrides = parse_key_value_pairs(args.cfg_options) if args.cfg_options else None
 
-    cfg = cast(RegridHealpixConfig, load_config(source=SOURCE, overrides=overrides))
+    # One "-o" set serves both schemas, so both calls check their keys against both:
+    # else a key meant for the publish config would read as a typo here.
+    shared = (SOURCE, "publish")
+    cfg = cast(
+        RegridHealpixConfig,
+        load_config(source=SOURCE, overrides=overrides, shared_with=shared),
+    )
     publish_cfg = cast(
-        PublishConfig, load_config(source="publish", overrides=overrides)
+        PublishConfig,
+        load_config(source="publish", overrides=overrides, shared_with=shared),
     )
     setup_logging(output_dir=cfg.paths.dst_dir_proc)
 

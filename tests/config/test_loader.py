@@ -1,12 +1,13 @@
 # tests/config/test_loader.py
 import argparse
+import re
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 import rbc.config.loader as loader
-from rbc.config.schema import SCHEMA_REGISTRY
+from rbc.config.schema import SCHEMA_REGISTRY, RegridHealpixConfig
 
 
 # ----------------------------------
@@ -120,6 +121,102 @@ class TestUpdateConfig:
             expected_cfg (dict): Dictionary of expected updated config.
         """
         assert expected_cfg == loader.update_config(input_cfg, updates)
+
+
+class TestCheckOverrides:
+    """Tests for the "check_overrides" and "schema_keys" helper functions."""
+
+    def test_schema_keys(self) -> None:
+        """Happy path for "schema_keys": nested schemas and mapping fields.
+
+        A nested schema contributes its own fields as dotted paths, while a field
+        holding a mapping contributes one wildcard path.
+        """
+        assert loader.schema_keys(RegridHealpixConfig) == {
+            "source",
+            "paths.dst_dir_raw",
+            "paths.dst_dir_proc",
+            "paths.resources_dir",
+            "healpix_min_level",
+            "healpix_max_level.*",
+            "compressor",
+            "compression_level",
+            "shuffle",
+            "block_memory_mb",
+        }
+
+    def test_check_overrides(self) -> None:
+        """Happy path for "check_overrides" over the schemas of one run.
+
+        A regrid run passes one set of overrides to its own schema and to the publish
+        schema, so a key of either is accepted, as is any sub-key of a mapping field.
+        """
+        overrides = loader.parse_key_value_pairs(
+            [
+                "paths.dst_dir_raw=/a",
+                "block_memory_mb=2048",
+                "healpix_max_level.era5_global=7",
+                "route=lsdf",
+                "lsdf.dst_dir_inbox=/b",
+            ]
+        )
+        loader.check_overrides(overrides, "regrid_healpix", "publish")
+
+    @pytest.mark.parametrize(
+        "pair, unknown",
+        [
+            ("block_memory_mbb=2048", "block_memory_mbb"),
+            ("paths.dst_dir_prc=/a", "paths.dst_dir_prc"),
+            ("pathz.dst_dir_proc=/a", "pathz.dst_dir_proc"),
+            (" paths.dst_dir_raw=/a", " paths.dst_dir_raw"),
+            ("healpix_max_level=7", "healpix_max_level"),
+        ],
+        ids=[
+            "misspelled_field",
+            "misspelled_nested_field",
+            "misspelled_parent",
+            "unsplit_option_block",
+            "mapping_without_sub_key",
+        ],
+    )
+    def test_check_overrides_unknown_key(self, pair: str, unknown: str) -> None:
+        """Failure path for "check_overrides" when a key is in no schema.
+
+        The unsplit option block is what a shell leaves behind when "$OPTS" is passed
+        unquoted to a shell that does not word-split it: the rest of the block becomes
+        the value and the key keeps a leading blank.
+
+        Args:
+            pair (str): The key-value pair to check.
+            unknown (str): The key expected in the error message.
+        """
+        overrides = loader.parse_key_value_pairs([pair])
+        with pytest.raises(ValueError, match="Unknown config override key"):
+            loader.check_overrides(overrides, "regrid_healpix", "publish")
+
+        with pytest.raises(ValueError, match=re.escape(repr(unknown))):
+            loader.check_overrides(overrides, "regrid_healpix", "publish")
+
+    def test_check_overrides_unknown_source(self) -> None:
+        """Failure path for "check_overrides" when a source has no schema."""
+        with pytest.raises(ValueError, match="Unknown source: fake"):
+            loader.check_overrides({"a": "1"}, "fake")
+
+    def test_load_config_unknown_override(self, tmp_configs_dir: Path) -> None:
+        """Failure path for "load_config" when an override key is misspelled.
+
+        The check runs before validation, so the misspelled key is named rather than
+        the field whose default it silently left in place.
+
+        Args:
+            tmp_configs_dir (Path): Path to the temporary config directory.
+        """
+        with pytest.raises(ValueError, match="block_memory_mbb"):
+            loader.load_config(
+                source="regrid_healpix",
+                configs_dir=tmp_configs_dir,
+                overrides={"block_memory_mbb": "2048"},
+            )
 
 
 class TestParseKeyValuePairs:

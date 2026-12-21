@@ -172,6 +172,23 @@ def _by_month(keys: list[tuple]) -> list[tuple[tuple, list[tuple]]]:
     return sorted(months.items())
 
 
+def _barren_months(regridder: GridRegridder) -> list[str]:
+    """Why the selected months without raw data keep a source from being released.
+
+    `empty_tasks()` reads the raw files only, so this is answerable before anything is
+    regridded as well as after (s. `_completeness`).
+
+    Args:
+        regridder (GridRegridder): The source's regridder.
+
+    Returns:
+        list[str]: One reason, or nothing if every selected month has raw data.
+    """
+    if barren := regridder.empty_tasks():
+        return [f"no raw data at all for {barren}"]
+    return []
+
+
 class HealpixProcessor:
     """Regrids weather sources onto HEALPix and publishes each one as a release.
 
@@ -286,8 +303,13 @@ class HealpixProcessor:
             raise RuntimeError(
                 f"{len(blocked)} source(s) were not released: "
                 + "; ".join(f"'{n}': {', '.join(r)}" for n, r in blocked.items())
-                + ". Everything that finished was written and recorded; rerun to pick "
-                "the rest up."
+                + (
+                    ". This was a dry run, so nothing was written: the same selection "
+                    "would not release either."
+                    if self.spec.dry_run
+                    else ". Everything that finished was written and recorded; rerun "
+                    "to pick the rest up."
+                )
             )
 
     def _process_run(self, name: str) -> list[str]:
@@ -312,12 +334,23 @@ class HealpixProcessor:
         _, tres_iso = get_resolution(source.time_res)
         writer, regridder = _build(self.spec, name)
 
+        # Before the repository is even opened: the raw files already say which
+        # selected months hold nothing, and that is what keeps the release back at
+        # the end of the run, hours later and after everything else was written.
+        barren = _barren_months(regridder)
+        if barren:
+            logger.warning(
+                f"'{name}': {barren[0]}. A release needs every selected month, so this "
+                "run writes what it can but releases nothing. Drop those months from "
+                "the selection or fetch their raw data."
+            )
+
         if self.spec.dry_run:
             keys = regridder.pending_keys()
             logger.info(f"'{name}': {len(keys)} task(s) pending, writing nothing.")
             for key in keys:
                 regridder.regrid_key(key)
-            return []
+            return barren
 
         storage = get_storage_location(
             f"weather/{source.model_name}/{tres_iso}/repository",
@@ -554,9 +587,7 @@ class HealpixProcessor:
         reasons = []
         if pending := regridder.pending_keys():
             reasons.append(f"{len(pending)} key(s) still pending, e.g. {pending[:5]}")
-        if barren := regridder.empty_tasks():
-            reasons.append(f"no raw data at all for {barren}")
-        return reasons
+        return reasons + _barren_months(regridder)
 
     def _write_records(
         self,

@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tomllib
 from abc import ABC, abstractmethod
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from functools import cache
 from pathlib import Path
@@ -936,7 +937,7 @@ class WeatherStacBuilder:
             "start_datetime": _utc_to_iso(summary.times[0]),
             "end_datetime": _utc_to_iso(summary.times[-1]),
             "created": created,
-            "title": f"{self.dataset.title} on HEALPix level {level.level}",
+            "title": f"{self.dataset.title} level {level.level}",
             "version": self.release,
             # The level's grid, as the store's own CF grid mapping describes it.
             # Nothing else: the variables are in "cube:variables", the Nside is
@@ -1107,6 +1108,10 @@ def drop_stac(inbox: Path, collection: JSON, items: list[JSON]) -> Path:
     target = Path(inbox, collection["id"])
     shutil.rmtree(target, ignore_errors=True)  # not yet picked up: replace it
     staging.rename(target)
+    # The staging folder was this release's own, the directory holding it is shared:
+    # rmdir takes it only once nothing else is staged there.
+    with suppress(OSError):
+        staging.parent.rmdir()
     logger.info(f"Handed Collection '{collection['id']}' over in {target}")
     return target
 

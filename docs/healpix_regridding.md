@@ -255,7 +255,14 @@ Without `-m` the run does every month of `-y`, and without `-v` it regrids whate
 
 `--dry-run` resolves tasks and weights without writing, `--no-resume` ignores the checkpoint and redoes every task of the selection, and `--no-publish` keeps the release local (§10).
 
+A dry run also checks the selection itself. A release needs every month it was asked for, so a selected month without raw data blocks it at the very end of a real run. Which failure that is depends on how the run was asked:
+
+- Without `-v` the month yields no key at all, and the dry run names it and exits non-zero. A real run names it too, before it writes anything, then writes what it can and still refuses the release at the end (§10).
+- With `-v` the key exists whether its file does or not, and the dry run opens every key's input, so a missing file surfaces as a `FileNotFoundError` naming the path.
+
 Per-source levels come from the config and are overridden like any other value, e.g. `-o healpix_min_level=5 -o healpix_max_level.era5_global=7`.
+
+A key the schemas do not have aborts the run before anything is read, naming the key and listing the accepted ones. The run overrides two schemas, its own and `publish`, and a key of either is accepted. Without that check a typo would leave the YAML value in force without a word, and on the LSDF, where the default paths are writable, the release would land in the production directory.
 
 ### 9.1 On Slurm
 
@@ -358,5 +365,7 @@ Bold is the `max_level` configured in [`configs/weather/regrid_healpix.yaml`](..
 
 - **`min_level` is a contract**, shared by every source: whatever their native resolution, all of them land on one common coarse level, so any two sources can be compared there. `max_level` is chosen per source, near its native resolution.
 - **Variables are renamed to canonical names** at load (`t2m`/`tas` → `2m_temperature`). Everything downstream (store keys, checkpoint keys, CLI arguments) uses the canonical name.
+- **A raw folder is named after the model, a download config after the provider's product.** `raw/weather/` holds `barra2_r2`, `barra2_c2`, `era5_global`, `icon_dream_eu` and `icon_dream_global`, one per model, which is what the regrid sources are keyed by (`barra2_c2` and `barra2_c2_20min` share one). The download configs are `barra2.yaml`, `era5.yaml`, `icon_dream_eu.yaml` and `icon_dream_global.yaml`: one API and one credential per product, so `barra2` serves two models.
 - **Vertical coordinates are structural.** A store holds one coordinate array per dimension name, so variables with different level sets get numbered siblings (`level`, `level_1`). ICON's turbulent kinetic energy lives on 11 *interfaces* where other 3-D fields live on 10 *layers*, which is a real distinction and not an off-by-one.
 - **The grid is described in the data**, as DKRZ's HEALPix stores describe theirs. Each group carries `healpix_level`, `healpix_nside` and `healpix_order`, plus `grid_doctor_coarsened_from_level` on every level below the finest, and holds a scalar `crs` variable with `grid_mapping_name: healpix` that each variable points at through `grid_mapping`. A reader needs no catalog to know what grid it has.
+- **The source's own grid attributes are dropped** on the way in. cfgrib puts the GRIB message's keys on everything it decodes, `GRIB_gridType`, `GRIB_Nx`, `GRIB_Ny` and the corner coordinates among them, which would tell a reader the cells are a regular lat/lon field. `history` goes with them, since cfgrib writes the path of the file it read into it. The CF attributes stay, and the vertical coordinate keeps what the source said it is, down to the unit.

@@ -182,6 +182,7 @@ class Barra2Regridder(GridRegridder):
             else re.compile(rf"^{re.escape(base)}(\d+)$")
         )
         level_das: list[tuple[float, xr.DataArray]] = []
+        level_attrs: dict[str, object] = {}
         for f in sorted(self.source_dir.glob(f"{prefix}{base}*{suffix}")):
             code = f.name.removeprefix(prefix).removesuffix(suffix)
             if not code_pattern.match(code):
@@ -192,6 +193,10 @@ class Barra2Regridder(GridRegridder):
             # coverage ("ta" has [1000, 950] where "ua" has [1000]), so a
             # loose scalar of the same name raises a MergeError.
             level = float(ds[level_coord].item())
+            # Its attributes say what the number is, "hPa" and "pressure" for a
+            # pressure level. Without them the stored axis is a bare float and the
+            # Collection describes it by its dimension name alone.
+            level_attrs = level_attrs or dict(ds[level_coord].attrs)
             if variable not in self._native_encodings:
                 # scale_factor is identical across a variable's level files
                 # and add_offset has headroom to spare, so the first file's
@@ -207,7 +212,10 @@ class Barra2Regridder(GridRegridder):
         stacked = xr.concat(
             das,
             dim=xr.DataArray(
-                np.asarray(levels, dtype=np.float64), dims=dim_name, name=dim_name
+                np.asarray(levels, dtype=np.float64),
+                dims=dim_name,
+                name=dim_name,
+                attrs=level_attrs,
             ),
         )
         native_name = f"{base}_{'plev' if kind == 'pressure' else 'height'}"

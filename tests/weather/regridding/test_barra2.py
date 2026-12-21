@@ -42,6 +42,18 @@ def base_args(tmp_path: Path) -> dict:
     }
 
 
+# What a real BARRA2 file puts on its scalar level coordinate.
+_LEVEL_COORD_ATTRS = {
+    "pressure": {"long_name": "pressure", "units": "hPa"},
+    "height": {
+        "long_name": "height",
+        "standard_name": "height",
+        "units": "m",
+        "axis": "Z",
+    },
+}
+
+
 def _write_var_file(
     raw_dir: Path,
     filename: str,
@@ -89,6 +101,11 @@ def _write_var_file(
     else:
         data = ("lat", "lon"), [[value]]
     ds = xr.Dataset({var_name: data}, coords=coords)
+    # Real files describe their own level coordinate, and the stacked axis the
+    # regridder builds from it inherits those attributes.
+    for coord, attrs in _LEVEL_COORD_ATTRS.items():
+        if coord in ds.coords:
+            ds[coord].attrs.update(attrs)
     if cell_methods is not None:
         ds[var_name].attrs["cell_methods"] = cell_methods
     encoding = {var_name: packing} if packing is not None else None
@@ -161,6 +178,8 @@ class TestLoadSourceChunk:
         np.testing.assert_allclose(result["ta_plev"].values.squeeze(), [1.0, 3.0, 2.0])
         # each file's own scalar "pressure" coord is dropped, not merged
         assert "pressure" not in result.coords
+        # but what it said the numbers are carries over to the stacked axis
+        assert result["level"].attrs == {"long_name": "pressure", "units": "hPa"}
 
     def test_consolidates_height_level_files(self, base_args: dict) -> None:
         """Same-quantity height-level files stack into "ta_height", ascending.
@@ -191,6 +210,7 @@ class TestLoadSourceChunk:
         assert list(result["height"].values) == [50.0, 100.0]
         assert result["height"].dtype == np.float64
         np.testing.assert_allclose(result["ta_height"].values.squeeze(), [10.0, 20.0])
+        assert result["height"].attrs["units"] == "m"
 
     def test_single_level_file_passes_through_unchanged(self, base_args: dict) -> None:
         """A plain single-level file keeps its own variable name, no suffix.

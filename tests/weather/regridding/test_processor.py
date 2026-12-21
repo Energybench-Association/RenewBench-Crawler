@@ -208,6 +208,7 @@ def _processor(
     cfg: RegridHealpixConfig,
     publish_cfg: PublishConfig,
     months: list[str] | None = None,
+    dry_run: bool = False,
 ) -> mod.HealpixProcessor:
     """Build a processor that writes locally.
 
@@ -215,6 +216,7 @@ def _processor(
         cfg (RegridHealpixConfig): The run's config.
         publish_cfg (PublishConfig): Where releases would be published.
         months (list[str] | None, optional): Months to regrid. Defaults to January.
+        dry_run (bool, optional): Resolve the selection without writing.
 
     Returns:
         mod.HealpixProcessor: The processor, publishing nothing.
@@ -227,6 +229,7 @@ def _processor(
         months=months or ["01"],
         sources=[SOURCE],
         publish=False,
+        dry_run=dry_run,
     )
 
 
@@ -402,6 +405,79 @@ class TestCompleteness:
             _processor(cfg, publish_cfg, months=["01", "02"]).process_data()
 
         assert _repository(cfg).list_tags() == set()
+
+
+class TestDryRun:
+    """Tests for the pass that resolves a selection without writing it."""
+
+    def test_writes_nothing(
+        self,
+        cfg: RegridHealpixConfig,
+        publish_cfg: PublishConfig,
+        stub: type[_StubRegridder],
+    ) -> None:
+        """Happy path: a dry run resolves the keys and leaves no repository behind.
+
+        Args:
+            cfg (RegridHealpixConfig): The run's config.
+            publish_cfg (PublishConfig): Where releases would be published.
+            stub (type[_StubRegridder]): The stub serving the source.
+        """
+        _processor(cfg, publish_cfg, months=["01", "02"], dry_run=True).process_data()
+
+        assert not Path(cfg.paths.dst_dir_proc, "icechunk").exists()
+        assert not Path(cfg.paths.dst_dir_proc, "stac").exists()
+
+    def test_walks_every_pending_key(
+        self,
+        cfg: RegridHealpixConfig,
+        publish_cfg: PublishConfig,
+        stub: type[_StubRegridder],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Failure path: a key that cannot be resolved surfaces in the dry run.
+
+        What the pass is for: the weights a key needs are resolved, and computed
+        where there are none, so a dry run is where that first fails.
+
+        Args:
+            cfg (RegridHealpixConfig): The run's config.
+            publish_cfg (PublishConfig): Where releases would be published.
+            stub (type[_StubRegridder]): The stub serving the source.
+            monkeypatch (pytest.MonkeyPatch): Pytest's patcher.
+        """
+        monkeypatch.setattr(stub, "broken", ("temperature",))
+
+        with pytest.raises(RuntimeError, match="regrid of"):
+            _processor(cfg, publish_cfg, dry_run=True).process_data()
+
+    def test_reports_a_month_without_raw_data(
+        self,
+        cfg: RegridHealpixConfig,
+        publish_cfg: PublishConfig,
+        stub: type[_StubRegridder],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Failure path: the month that would block the release is named here.
+
+        The completeness gate runs after a whole run has been written, which a dry
+        run never reaches, so the dry run has to say so itself.
+
+        Args:
+            cfg (RegridHealpixConfig): The run's config.
+            publish_cfg (PublishConfig): Where releases would be published.
+            stub (type[_StubRegridder]): The stub serving the source.
+            monkeypatch (pytest.MonkeyPatch): Pytest's patcher.
+        """
+        monkeypatch.setattr(stub, "barren", ("02",))
+
+        with pytest.raises(RuntimeError, match="no raw data at all") as raised:
+            _processor(
+                cfg, publish_cfg, months=["01", "02"], dry_run=True
+            ).process_data()
+
+        assert "dry run" in str(raised.value)
+        assert not Path(cfg.paths.dst_dir_proc, "icechunk").exists()
 
 
 class TestSelection:

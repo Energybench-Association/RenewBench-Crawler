@@ -734,7 +734,11 @@ MODEL_CONFIG: _ModelConfig = {
     "start_year": "1940",
     # Raw-data folder convention shared by the downloader (writing files) and
     # the regridder (finding them) -- see rbc.weather.utils.raw_data_dir().
-    "raw_folder": "era5",
+    # Named after the model variant, as every other source's folder is, which
+    # for ERA5 is the regrid source "era5_global" rather than this config's own
+    # name: the download configs follow the provider's product ("barra2" serves
+    # both "barra2_r2" and "barra2_c2"), the folders follow the model.
+    "raw_folder": "era5_global",
     "temporal_res_folder": "1h",
     "MARS": {
         "dataset": "reanalysis-era5-complete",

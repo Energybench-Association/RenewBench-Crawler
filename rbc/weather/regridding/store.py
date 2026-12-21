@@ -229,6 +229,32 @@ def _as_vertical_dim(name: str, coord: xr.DataArray) -> VerticalDim:
     )
 
 
+def without_source_attrs(ds: xr.Dataset) -> xr.Dataset:
+    """Drop the raw file's attributes that the regrid makes wrong or private.
+
+    cfgrib copies the GRIB message's keys onto the dataset and onto every variable
+    it decodes, the source grid among them ("GRIB_gridType", "GRIB_Nx", "GRIB_Ny"
+    and the corner coordinates), which on a HEALPix array describes a grid the
+    values no longer sit on. "history" goes as well: cfgrib writes the path of the
+    file it read into it, which has no place in a published store. The CF
+    attributes stay, and a NetCDF source carries none of these to begin with.
+
+    Args:
+        ds (xr.Dataset): One level of a task's pyramid.
+
+    Returns:
+        xr.Dataset: The same data, without those attributes.
+    """
+    cleaned = ds.copy()
+    for holder in (cleaned, *cleaned.variables.values()):
+        holder.attrs = {
+            key: value
+            for key, value in holder.attrs.items()
+            if not str(key).startswith("GRIB_") and key != "history"
+        }
+    return cleaned
+
+
 def level_group(level: int) -> str:
     """Return the repository group one HEALPix level is written to.
 
@@ -413,7 +439,10 @@ class HealpixZarrWriter:
             self._reserve_level(
                 session,
                 level_group(level),
-                self._snap_to_lattice(self._normalize_dim_order(ds), quantization_step),
+                self._snap_to_lattice(
+                    self._normalize_dim_order(without_source_attrs(ds)),
+                    quantization_step,
+                ),
                 task,
                 encoding,
                 chunk,

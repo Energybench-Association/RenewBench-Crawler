@@ -437,6 +437,44 @@ class TestAppend:
             assert list(opened["time"].values) == [0, 1]
             assert not opened["T"].isnull().any()
 
+    def test_drops_the_source_grid_attrs(
+        self, writer: HealpixZarrWriter, repo: ic.Repository
+    ) -> None:
+        """The raw GRIB attributes don't reach the store, the CF ones do.
+
+        A GRIB source describes its own grid on every variable it decodes, which on
+        a HEALPix array is a grid the values no longer sit on.
+
+        Args:
+            writer (HealpixZarrWriter): Writer under test.
+            repo (ic.Repository): Repository to write into.
+        """
+        pyramid = _make_pyramid([4], start=0, n=2)
+        pyramid[4].attrs |= {
+            "GRIB_edition": 1,
+            "history": "GRIB to CDM+CF via cfgrib, source /lsdf/raw/era5.grib",
+            "Conventions": "CF-1.7",
+        }
+        pyramid[4]["T"].attrs |= {
+            "GRIB_gridType": "regular_ll",
+            "GRIB_Nx": 1440,
+            "units": "K",
+            "long_name": "Temperature",
+        }
+        session = _reserved(writer, repo, [4], range(2))
+
+        writer.append(session, (2025, 1), pyramid)
+
+        opened = _open(session)
+        assert "GRIB_edition" not in opened.attrs
+        assert "history" not in opened.attrs
+        assert opened.attrs["Conventions"] == "CF-1.7"
+        assert not [key for key in opened["T"].attrs if key.startswith("GRIB_")]
+        assert opened["T"].attrs["units"] == "K"
+        assert opened["T"].attrs["long_name"] == "Temperature"
+        # The caller's own pyramid is left as it was
+        assert pyramid[4]["T"].attrs["GRIB_Nx"] == 1440
+
     def test_missing_min_level_raises(
         self, writer: HealpixZarrWriter, repo: ic.Repository
     ) -> None:
