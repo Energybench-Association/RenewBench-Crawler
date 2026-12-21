@@ -5,8 +5,9 @@ Loader for user-defined parameters (YAML config and CLI arguments)
 
 import argparse
 import re
+from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, get_args, get_origin
 
 import yaml
 from loguru import logger
@@ -25,6 +26,7 @@ def load_config(
     source: str,
     configs_dir: Path | None = None,
     overrides: dict[str, Any] | None = None,
+    shared_with: Sequence[str] = (),
 ) -> BaseModel:
     """Load YAML config for a specific source.
 
@@ -33,6 +35,9 @@ def load_config(
         configs_dir (Path | None, optional): Path to the config directory.
             Defaults to rbc.config.loader.CONFIGS_DIR.
         overrides (dict | None, optional): Dict of overrides for config.
+        shared_with (Sequence[str], optional): The other sources `overrides` is
+            passed to, so that a key meant for one of them is not read as a typo
+            (s. `check_overrides`).
 
     Returns:
         BaseModel: Config data as a Pydantic object.
@@ -50,17 +55,116 @@ def load_config(
     cfg = yaml.safe_load(cfg_path.read_text()) or {}
     cfg = {"source": source, **cfg}
 
-    if overrides:
-        logger.info(f"Overriding config values in schemas: {list(overrides.keys())}")
-        cfg = update_config(cfg, overrides)
-
     try:
         schema = SCHEMA_REGISTRY[source]
     except KeyError:
         raise ValueError(f"Unknown source: {source}")
 
+    if overrides:
+        check_overrides(overrides, source, *shared_with)
+        logger.info(f"Overriding config values in schemas: {list(overrides.keys())}")
+        cfg = update_config(cfg, overrides)
+
     logger.info(f"Successfully loaded '{source}' YAML config file!")
     return schema.model_validate(cfg)
+
+
+def check_overrides(overrides: Mapping[str, Any], *sources: str) -> None:
+    """Check that every override key exists in one of the sources' schemas.
+
+    Overrides are merged into the config dict before validation and the schemas
+    accept extra keys, so a misspelled key would otherwise leave the YAML value in
+    force without a word. Since a script passes one set of overrides to several
+    schemas, a key counts as known when any of `sources` has it.
+
+    Args:
+        overrides (Mapping[str, Any]): Overrides, as `parse_key_value_pairs` nests
+            them.
+        *sources (str): The sources whose schemas the keys are checked against.
+
+    Raises:
+        ValueError: If a source has no schema, or if a key is in none of them.
+    """
+    # A caller may name itself among the sources it shares the overrides with.
+    named = list(dict.fromkeys(sources))
+    known: set[str] = set()
+    for source in named:
+        try:
+            known |= schema_keys(SCHEMA_REGISTRY[source])
+        except KeyError:
+            raise ValueError(f"Unknown source: {source}")
+
+    # A mapping field takes any sub-key, e.g. "healpix_max_level.era5_global".
+    free = tuple(key.removesuffix("*") for key in known if key.endswith(".*"))
+    if unknown := sorted(
+        key
+        for key in _dotted_keys(overrides)
+        if key not in known and not key.startswith(free)
+    ):
+        raise ValueError(
+            f"Unknown config override key(s) {unknown}: no schema of {named} has "
+            f"them, so they would change nothing. Accepted keys: {sorted(known)}."
+        )
+
+
+def schema_keys(model: type[BaseModel], prefix: str = "") -> set[str]:
+    """The override keys a config schema accepts, as dotted paths.
+
+    A field holding a mapping, such as `healpix_max_level`, takes any sub-key and is
+    written as `<field>.*`.
+
+    Args:
+        model (type[BaseModel]): The schema to read.
+        prefix (str, optional): Dotted path of `model` within its parent schema.
+
+    Returns:
+        set[str]: The accepted keys.
+    """
+    keys: set[str] = set()
+    for name, field in model.model_fields.items():
+        path = f"{prefix}{name}"
+        if (nested := _nested_schema(field.annotation)) is not None:
+            keys |= schema_keys(nested, f"{path}.")
+        elif get_origin(field.annotation) in (dict, Mapping):
+            keys.add(f"{path}.*")
+        else:
+            keys.add(path)
+    return keys
+
+
+def _nested_schema(annotation: Any) -> type[BaseModel] | None:
+    """The config schema a field holds, if it holds one.
+
+    Args:
+        annotation (Any): The field's type annotation.
+
+    Returns:
+        type[BaseModel] | None: The schema, or None for a plain field.
+    """
+    for candidate in (annotation, *get_args(annotation)):
+        if isinstance(candidate, type) and issubclass(candidate, BaseModel):
+            return candidate
+    return None
+
+
+def _dotted_keys(overrides: Mapping[str, Any], prefix: str = "") -> set[str]:
+    """The keys of a nested override dict, as dotted paths.
+
+    Args:
+        overrides (Mapping[str, Any]): The overrides.
+        prefix (str, optional): Dotted path of `overrides` within its parent.
+
+    Returns:
+        set[str]: One path per value.
+    """
+    keys: set[str] = set()
+    for name, value in overrides.items():
+        path = f"{prefix}{name}"
+        if isinstance(value, dict):
+            keys |= _dotted_keys(value, f"{path}.")
+        else:
+            keys.add(path)
+    return keys
 
 
 def update_config(base: dict, updates: dict) -> dict:

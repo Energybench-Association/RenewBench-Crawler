@@ -43,7 +43,7 @@ from rbc.publish.icechunk_store import (
     open_or_create_repository,
 )
 from rbc.publish.stac import (
-    DatasetInfo,
+    EnergyDatasetInfo,
     EnergyStacBuilder,
     drop_stac,
     publish_stac,
@@ -101,7 +101,8 @@ class EnergyProcessor(ABC):
     `_prepare_for_zarr` and `_get_stac_fields`. Other hooks are optional.
 
     Attributes:
-        DATASET (DatasetInfo): What the operator's Collections say about the dataset.
+        DATASET (EnergyDatasetInfo): What the operator's Collections say about the
+            dataset.
         TZ (str): The IANA time zone the raw files' periods are local to.
         COLUMNS (dict[str, str]): Map of raw columns → the shared layout's, renamed on
             loading (e.g. "gen_real_mw" → "value").
@@ -121,7 +122,7 @@ class EnergyProcessor(ABC):
         shared (SharedResources | None): Coordinate finding's resources, None without it.
     """
 
-    DATASET: ClassVar[DatasetInfo]
+    DATASET: ClassVar[EnergyDatasetInfo]
     TZ: ClassVar[str]
     COLUMNS: ClassVar[dict[str, str]]
     EGE_COLUMNS: ClassVar[list[str]]

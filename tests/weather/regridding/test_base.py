@@ -1,0 +1,771 @@
+# tests/weather/regridding/test_base.py
+"""Tests for rbc.weather.regridding.base: GridRegridder ABC."""
+
+import pickle
+from pathlib import Path
+from unittest.mock import patch
+
+import numpy as np
+import pandas as pd
+import pytest
+import xarray as xr
+
+from rbc.weather.regridding.base import GridRegridder
+from rbc.weather.regridding.regional import MIN_VALID_FRACTION
+
+
+# ----------------------------------
+# Minimal concrete subclass for testing
+# ----------------------------------
+class _ConcreteRegridder(GridRegridder):
+    """Minimal concrete implementation of GridRegridder used only in tests.
+
+    Attributes:
+        _tasks (list[tuple]): Task list returned by tasks.
+        _source_ds (xr.Dataset): Dataset returned by _load_source_chunk,
+            regardless of which variable is requested.
+        _discovered (list[str]): Variable list returned by _discover_variables.
+        _grid_path (Path | None): Path returned by _grid_metadata_path.
+        _mapping (dict[str, str]): Mapping returned by _variable_mapping.
+        _encoding (dict | None): Encoding returned by encoding_for.
+    """
+
+    def __init__(
+        self,
+        tasks: list[tuple] | None = None,
+        source_ds: xr.Dataset | None = None,
+        discovered: list[str] | None = None,
+        grid_path: Path | None = None,
+        mapping: dict[str, str] | None = None,
+        encoding: dict | None = None,
+        **kwargs,
+    ) -> None:
+        """Initialise the regridder with fixed test doubles.
+
+        Args:
+            tasks (list[tuple] | None): Task tuples returned by tasks.
+                Defaults to an empty list when None.
+            source_ds (xr.Dataset | None): Dataset returned by
+                _load_source_chunk. Defaults to a tiny synthetic Dataset.
+            discovered (list[str] | None): Variable list returned by
+                _discover_variables. Defaults to an empty list.
+            grid_path (Path | None): Path returned by _grid_metadata_path.
+            mapping (dict[str, str] | None): Mapping returned by
+                _variable_mapping. Defaults to an empty dict.
+            encoding (dict | None): Encoding returned by encoding_for.
+                Defaults to None.
+            **kwargs: Forwarded to GridRegridder.__init__.
+        """
+        self._tasks = tasks or []
+        self._source_ds = (
+            source_ds
+            if source_ds is not None
+            else xr.Dataset({"foo": ("x", [1, 2, 3])})
+        )
+        self._discovered = discovered or []
+        self._grid_path = grid_path
+        self._mapping = mapping or {}
+        self._encoding = encoding
+        super().__init__(**kwargs)
+
+    def tasks(self) -> list[tuple]:
+        """Return the task list supplied at construction time.
+
+        Returns:
+            list[tuple]: The pre-defined tasks.
+        """
+        return self._tasks
+
+    def _discover_variables(self, task: tuple) -> list[str]:
+        """Return the pre-defined variable list, regardless of task.
+
+        Args:
+            task (tuple): Ignored.
+
+        Returns:
+            list[str]: The pre-defined discovered variables.
+        """
+        return self._discovered
+
+    def _load_source_chunk(self, task: tuple, variable: str) -> xr.Dataset:
+        """Return the pre-defined source Dataset, regardless of the request.
+
+        Args:
+            task (tuple): Ignored.
+            variable (str): Ignored.
+
+        Returns:
+            xr.Dataset: The pre-defined source dataset.
+        """
+        return self._source_ds
+
+    def _grid_metadata_path(self) -> Path | None:
+        """Return the pre-defined grid metadata path.
+
+        Returns:
+            Path | None: The pre-defined path.
+        """
+        return self._grid_path
+
+    def _variable_mapping(self) -> dict[str, str]:
+        """Return the pre-defined variable mapping.
+
+        Returns:
+            dict[str, str]: The pre-defined mapping.
+        """
+        return self._mapping
+
+    def encoding_for(self, variable: str) -> dict | None:
+        """Return the pre-defined encoding, regardless of the variable.
+
+        Args:
+            variable (str): Ignored.
+
+        Returns:
+            dict | None: The pre-defined encoding.
+        """
+        return self._encoding
+
+
+# ----------------------------------
+# Fixtures
+# ----------------------------------
+@pytest.fixture
+def base_args(tmp_path: Path) -> dict:
+    """Provide minimal valid keyword arguments for _ConcreteRegridder.
+
+    Args:
+        tmp_path (Path): Pytest-provided temporary directory.
+
+    Returns:
+        dict: Keyword arguments passed directly to _ConcreteRegridder.
+    """
+    raw_dir = Path(tmp_path, "raw")
+    raw_dir.mkdir()
+    return {
+        "raw_dir": raw_dir,
+        "source_name": "test_source",
+        "weights_cache_dir": Path(tmp_path, "weights_cache", "nested"),
+        "checkpoint_path": Path(tmp_path, "status.pickle"),
+        "min_level": 4,
+        "max_level": 7,
+        "variables": ["var_a"],
+        "years": [2025],
+        "months": ["01"],
+    }
+
+
+# ----------------------------------
+# GridRegridder.__init__
+# ----------------------------------
+class TestInit:
+    """Tests for GridRegridder.__init__.
+
+    Covers attribute assignment, raw_dir/level validation, weights_cache_dir
+    creation, and checkpoint initialisation.
+    """
+
+    def test_attributes_are_set(self, base_args: dict) -> None:
+        """Core/derived attributes are set, and weights_cache_dir is created.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+        assert rg.source_name == "test_source"
+        assert rg.min_level == 4
+        assert rg.max_level == 7
+        assert rg.variables == ["var_a"]
+        assert rg.dry_run is False
+        assert rg.resume is True
+        assert rg.checkpoint_path == base_args["checkpoint_path"]
+        assert rg.weights_cache_dir.is_dir()
+
+    def test_checkpoint_path_parent_directory_is_created(self, base_args: dict) -> None:
+        """A nested, not-yet-existing checkpoint_path's parent dir is created.
+
+        Mirrors weights_cache_dir's own mkdir(parents=True) behavior, since
+        checkpoint_path is now caller-supplied (normally
+        HealpixZarrWriter.checkpoint_path()) rather than derived from raw_dir.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["checkpoint_path"] = Path(
+            base_args["checkpoint_path"].parent, "nested", "status.pickle"
+        )
+        rg = _ConcreteRegridder(**base_args)
+        assert rg.checkpoint_path.parent.is_dir()
+
+    def test_raw_dir_missing_raises(self, tmp_path: Path, base_args: dict) -> None:
+        """Missing raw_dir raises FileNotFoundError.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["raw_dir"] = Path(tmp_path, "does_not_exist")
+        with pytest.raises(FileNotFoundError, match="does not exist"):
+            _ConcreteRegridder(**base_args)
+
+    @pytest.mark.parametrize("min_level, max_level", [(5, 5), (7, 4)])
+    def test_min_level_not_below_max_level_raises(
+        self, base_args: dict, min_level: int, max_level: int
+    ) -> None:
+        """min_level equal to or greater than max_level raises ValueError.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+            min_level (int): min_level value to test.
+            max_level (int): max_level value to test.
+        """
+        base_args["min_level"] = min_level
+        base_args["max_level"] = max_level
+        with pytest.raises(ValueError, match="must be lower than"):
+            _ConcreteRegridder(**base_args)
+
+    @pytest.mark.parametrize("resume", [True, False])
+    def test_checkpoint_loaded_only_when_resuming(
+        self, base_args: dict, resume: bool
+    ) -> None:
+        """An existing checkpoint is loaded when resuming and ignored otherwise.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+            resume (bool): Whether to resume from the checkpoint.
+        """
+        saved = {(2025, "01", "var_a"): 1}
+        with open(base_args["checkpoint_path"], "wb") as f:
+            pickle.dump(saved, f)
+
+        base_args["resume"] = resume
+        rg = _ConcreteRegridder(**base_args)
+
+        assert rg.checkpoint == (saved if resume else {})
+
+    def test_marker_files_from_an_older_run_are_adopted(self, base_args: dict) -> None:
+        """Keys an interim version recorded as marker files still count as done.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        markers = base_args["checkpoint_path"].with_suffix(".d")
+        markers.mkdir()
+        (markers / "2025-01-var_a.done").touch()
+
+        rg = _ConcreteRegridder(**base_args)
+
+        assert rg.checkpoint[(2025, "01", "var_a")] == 1
+
+    def test_corrupted_checkpoint_starts_fresh(self, base_args: dict) -> None:
+        """A corrupted legacy checkpoint is discarded rather than raising.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["checkpoint_path"].write_bytes(b"not-valid-pickle-data")
+
+        rg = _ConcreteRegridder(**base_args)
+        assert rg.checkpoint == {}
+
+
+# ----------------------------------
+# GridRegridder.tasks (default implementation)
+# ----------------------------------
+class TestGetTasks:
+    """Tests for GridRegridder.tasks()'s default implementation.
+
+    _ConcreteRegridder overrides tasks() for the other tests here, so
+    the base class's own default is called directly.
+    """
+
+    def test_every_year_month_in_chronological_order(self, base_args: dict) -> None:
+        """Every (year, month) combination, oldest first, whatever the input order.
+
+        The store's time axis can only be extended forwards, so an
+        out-of-order run would otherwise fail partway through.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["years"] = [2025, 2024]
+        base_args["months"] = ["03", "01", "02"]
+        rg = _ConcreteRegridder(**base_args)
+
+        tasks = GridRegridder.tasks(rg)
+
+        assert tasks == [
+            (2024, "01"),
+            (2024, "02"),
+            (2024, "03"),
+            (2025, "01"),
+            (2025, "02"),
+            (2025, "03"),
+        ]
+
+    def test_months_default_to_all_twelve(self, base_args: dict) -> None:
+        """When months is not provided, all 12 zero-padded months are used.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["years"] = [2025]
+        del base_args["months"]
+        rg = _ConcreteRegridder(**base_args)
+
+        tasks = GridRegridder.tasks(rg)
+
+        assert tasks == [(2025, f"{i:02d}") for i in range(1, 13)]
+
+
+# ----------------------------------
+# GridRegridder._variables_for_task
+# ----------------------------------
+class TestVariablesForTask:
+    """Tests for GridRegridder._variables_for_task()."""
+
+    def test_returns_self_variables_when_set(self, base_args: dict) -> None:
+        """self.variables is returned as-is when non-empty, bypassing discovery.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = ["temperature", "surface_pressure"]
+        rg = _ConcreteRegridder(discovered=["should_not_be_used"], **base_args)
+
+        assert rg._variables_for_task((2025, "01")) == [
+            "temperature",
+            "surface_pressure",
+        ]
+
+    def test_falls_back_to_discovery_when_empty(self, base_args: dict) -> None:
+        """An empty self.variables triggers _discover_variables().
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = []
+        rg = _ConcreteRegridder(discovered=["temperature", "humidity"], **base_args)
+
+        assert rg._variables_for_task((2025, "01")) == ["temperature", "humidity"]
+
+
+# ----------------------------------
+# GridRegridder.regrid
+# ----------------------------------
+class TestRegrid:
+    """Tests for GridRegridder.regrid()."""
+
+    def test_one_pyramid_per_key_in_chronological_order(self, base_args: dict) -> None:
+        """Each (task, variable) is regridded separately, oldest task first.
+
+        Weights are resolved per key rather than cached per task, so that a
+        key is self-contained and can run in its own worker process;
+        grid-doctor's own on-disk cache keeps that cheap after the first.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = ["temperature", "humidity"]
+        tasks = [(2025, "01"), (2025, "02")]
+        rg = _ConcreteRegridder(tasks=tasks, **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")) as mock_w,
+            patch.object(rg, "_regrid_chunk", return_value={4: "pyramid"}) as mock_c,
+        ):
+            results = list(rg.regrid())
+
+        assert mock_w.call_count == 4
+        assert mock_c.call_count == 4
+        assert [key for key, _ in results] == [
+            (*t, v) for t in tasks for v in ("temperature", "humidity")
+        ]
+
+    def test_only_unfinished_variables_in_a_task_are_processed(
+        self, base_args: dict
+    ) -> None:
+        """One already-done variable is skipped while a sibling still runs.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = ["temperature", "humidity"]
+        task = (2025, "01")
+        rg = _ConcreteRegridder(tasks=[task], **base_args)
+        rg.mark_done((*task, "temperature"))
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")),
+            patch.object(rg, "_regrid_chunk", return_value={4: "pyramid"}) as mock_c,
+        ):
+            results = list(rg.regrid())
+
+        mock_c.assert_called_once()
+        assert [key for key, _ in results] == [(2025, "01", "humidity")]
+
+    def test_resume_false_recomputes_even_if_checkpointed(
+        self, base_args: dict
+    ) -> None:
+        """A checkpointed key is still recomputed when resume=False.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        task = (2025, "01")
+        base_args["resume"] = False
+        rg = _ConcreteRegridder(tasks=[task], **base_args)
+        rg.mark_done((*task, "var_a"))  # would be "done" under resume=True
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")),
+            patch.object(rg, "_regrid_chunk", return_value={4: "pyramid"}) as mock_c,
+        ):
+            results = list(rg.regrid())
+
+        mock_c.assert_called_once()
+        assert len(results) == 1
+
+    def test_dry_run_resolves_but_does_not_yield(self, base_args: dict) -> None:
+        """dry_run resolves weights but skips regridding and yielding.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        task = (2025, "01")
+        base_args["dry_run"] = True
+        rg = _ConcreteRegridder(tasks=[task], **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")) as mock_w,
+            patch.object(rg, "_regrid_chunk") as mock_c,
+        ):
+            results = list(rg.regrid())
+
+        mock_w.assert_called_once()
+        mock_c.assert_not_called()
+        assert results == []
+
+    def test_regrid_does_not_mark_checkpoint_done(self, base_args: dict) -> None:
+        """regrid() never writes to the checkpoint itself (see mark_done()).
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        task = (2025, "01")
+        rg = _ConcreteRegridder(tasks=[task], **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")),
+            patch.object(rg, "_regrid_chunk", return_value={4: "pyramid"}),
+        ):
+            list(rg.regrid())
+
+        assert rg.checkpoint == {}
+
+    def test_source_is_chunked_along_time(self, base_args: dict) -> None:
+        """The source is split into time chunks before it is regridded.
+
+        Sources open as one chunk per month, which the regrid would then have
+        to hold whole; the writer computes and stores the pyramid by chunk
+        instead (see HealpixZarrWriter.append()).
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        source = xr.Dataset({"var_a": (("time", "x"), np.zeros((48, 3)))})
+        rg = _ConcreteRegridder(tasks=[(2025, "01")], source_ds=source, **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("weights.nc")),
+            patch.object(rg, "_regrid_chunk", return_value={4: "pyramid"}) as mock_c,
+        ):
+            list(rg.regrid())
+
+        regridded = mock_c.call_args.args[0]
+        assert regridded["var_a"].chunksizes["time"] == (24, 24)
+
+
+# ----------------------------------
+# GridRegridder.mark_done
+# ----------------------------------
+class TestMarkDone:
+    """Tests for GridRegridder.mark_done()."""
+
+    def test_mark_done_persists_across_instances(self, base_args: dict) -> None:
+        """A key marked done is still done for a regridder built afterwards.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        key = (2025, "01", "var_a")
+        rg = _ConcreteRegridder(tasks=[(2025, "01")], **base_args)
+        rg.mark_done(key)
+
+        fresh = _ConcreteRegridder(tasks=[(2025, "01")], **base_args)
+        assert fresh.checkpoint[key] == 1
+        assert not rg.checkpoint_path.with_suffix(".tmp").exists()
+
+
+# ----------------------------------
+# GridRegridder._rename_to_canonical
+# ----------------------------------
+class TestRenameToCanonical:
+    """Tests for GridRegridder._rename_to_canonical()."""
+
+    def test_renames_present_and_skips_missing(self, base_args: dict) -> None:
+        """Present variables are renamed; mapping entries absent from ds are skipped.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        ds = xr.Dataset({"T": ("x", [1, 2, 3]), "U": ("x", [4, 5, 6])})
+        mapping = {"T": "temperature", "V": "v_wind"}  # V not in ds
+        rg = _ConcreteRegridder(mapping=mapping, **base_args)
+
+        renamed = rg._rename_to_canonical(ds)
+
+        assert "temperature" in renamed.data_vars
+        assert "T" not in renamed.data_vars
+        assert "U" in renamed.data_vars  # untouched, not in mapping
+        assert "v_wind" not in renamed.data_vars
+
+
+# ----------------------------------
+# GridRegridder._trim_to_month
+# ----------------------------------
+class TestTrimToMonth:
+    """Tests for GridRegridder._trim_to_month()."""
+
+    def test_drops_out_of_month_timestamps(self, base_args: dict) -> None:
+        """Only timestamps within the exact calendar month survive.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+        time = pd.to_datetime(
+            [
+                "2020-03-31T23:00",
+                "2020-04-01T00:00",
+                "2020-04-15T12:00",
+                "2020-04-30T23:00",
+                "2020-05-01T00:00",
+            ]
+        )
+        ds = xr.Dataset({"t2m": ("time", np.arange(len(time)))}, coords={"time": time})
+
+        trimmed = rg._trim_to_month(ds, 2020, "04")
+
+        assert list(trimmed["time"].values) == list(time[1:4])
+
+    def test_keeps_sub_hourly_end_of_month(self, base_args: dict) -> None:
+        """The month's final sub-hourly steps survive, not just its last full hour.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+        time = pd.date_range("2020-04-01", "2020-05-01", freq="20min")
+        ds = xr.Dataset({"t2m": ("time", np.arange(len(time)))}, coords={"time": time})
+
+        trimmed = rg._trim_to_month(ds, 2020, "04")
+
+        assert trimmed.sizes["time"] == 30 * 72
+        assert trimmed["time"].values[-1] == np.datetime64("2020-04-30T23:40")
+
+
+# ----------------------------------
+# GridRegridder._get_weights
+# ----------------------------------
+class TestGetWeights:
+    """Tests for GridRegridder._get_weights()."""
+
+    def test_lat_lon_source_uses_dataset_directly(self, base_args: dict) -> None:
+        """When _grid_metadata_path is None, weights are computed from ds itself.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        ds = xr.Dataset({"T": ("x", [1, 2, 3])})
+        rg = _ConcreteRegridder(grid_path=None, **base_args)
+
+        with patch("rbc.weather.regridding.base.gd.cached_weights") as mock_cached:
+            mock_cached.return_value = Path("weights.nc")
+            result = rg._get_weights(ds)
+
+        mock_cached.assert_called_once_with(
+            ds, level=rg.max_level, cache_path=rg.weights_cache_dir
+        )
+        assert result == Path("weights.nc")
+
+    def test_unstructured_source_missing_grid_file_raises(
+        self, tmp_path: Path, base_args: dict
+    ) -> None:
+        """A configured but missing grid file raises FileNotFoundError.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        ds = xr.Dataset({"T": ("x", [1, 2, 3])})
+        missing_grid = Path(tmp_path, "missing_grid.nc")
+        rg = _ConcreteRegridder(grid_path=missing_grid, **base_args)
+
+        with patch("rbc.weather.regridding.base.gd.cached_weights") as mock_cached:
+            with pytest.raises(FileNotFoundError, match="Grid metadata file not found"):
+                rg._get_weights(ds)
+
+        mock_cached.assert_not_called()
+
+    def test_unstructured_source_uses_grid_file(
+        self, tmp_path: Path, base_args: dict
+    ) -> None:
+        """When _grid_metadata_path exists, weights come from the grid file, not ds.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        ds = xr.Dataset({"T": ("x", [1, 2, 3])})
+        grid_path = Path(tmp_path, "grid.nc")
+        grid_path.write_bytes(b"fake")  # only existence is checked before open_dataset
+        geometry_ds = xr.Dataset({"clon": ("cell", [0.1, 0.2])})
+        rg = _ConcreteRegridder(grid_path=grid_path, **base_args)
+
+        with (
+            patch(
+                "rbc.weather.regridding.base.xr.open_dataset", return_value=geometry_ds
+            ) as mock_open,
+            patch("rbc.weather.regridding.base.gd.cached_weights") as mock_cached,
+        ):
+            mock_cached.return_value = Path("weights.nc")
+            rg._get_weights(ds)
+
+        mock_open.assert_called_once_with(grid_path)
+        mock_cached.assert_called_once_with(
+            geometry_ds, level=rg.max_level, cache_path=rg.weights_cache_dir
+        )
+
+
+# ----------------------------------
+# GridRegridder._regrid_chunk
+# ----------------------------------
+class TestRegridChunk:
+    """Tests for GridRegridder._regrid_chunk()."""
+
+    def test_forwards_correct_kwargs(self, base_args: dict) -> None:
+        """The cached weight file and an unswapped min_level/max_level are forwarded.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        ds = xr.Dataset({"T": ("x", [1, 2, 3])})
+        weights = Path("weights.nc")
+        rg = _ConcreteRegridder(**base_args)
+
+        with patch(
+            "rbc.weather.regridding.base.gd.create_healpix_pyramid"
+        ) as mock_create:
+            mock_create.return_value = {4: "pyramid"}
+            rg._regrid_chunk(ds, weights)
+
+        mock_create.assert_called_once_with(
+            ds,
+            max_level=rg.max_level,
+            min_level=rg.min_level,
+            weights_path=weights,
+            min_valid_fraction=MIN_VALID_FRACTION,
+        )
+
+
+# ----------------------------------
+# GridRegridder.encoding_for / quantization_step
+# ----------------------------------
+class TestWriteHooks:
+    """Tests for the per-variable hooks the writer consumes."""
+
+    def test_quantization_step_defaults_to_none(self, base_args: dict) -> None:
+        """No step until a subclass records one -- values are written unchanged.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+
+        assert rg.quantization_step("var_a") is None
+
+    def test_quantization_step_returns_the_recorded_step(self, base_args: dict) -> None:
+        """Returns what a subclass recorded in _quantization_steps while loading.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+        rg._quantization_steps["var_a"] = 2**-10
+
+        assert rg.quantization_step("var_a") == 2**-10
+
+
+# ----------------------------------
+# GridRegridder.covered_cells / _resolve_weights
+# ----------------------------------
+class TestCoveredCells:
+    """Tests for GridRegridder.covered_cells()."""
+
+    def test_a_global_source_covers_every_cell_of_each_level(
+        self, base_args: dict
+    ) -> None:
+        """The default is the whole level, which is what a global source writes.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(**base_args)
+
+        cells = rg.covered_cells([1, 2])
+
+        assert list(cells[1]) == list(range(12 * 4))
+        assert cells[2].size == 12 * 4**2
+
+
+class TestResolveWeights:
+    """Tests for GridRegridder._resolve_weights()."""
+
+    def test_a_grid_file_source_needs_no_source_data(self, base_args: dict) -> None:
+        """With a grid file the weights come from it, so no task is opened.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        rg = _ConcreteRegridder(grid_path=Path("grid.nc"), **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("w.nc")) as mock_w,
+            patch.object(rg, "_load_source_chunk") as mock_load,
+        ):
+            assert rg._resolve_weights() == Path("w.nc")
+
+        mock_load.assert_not_called()
+        assert mock_w.call_count == 1
+
+    def test_a_lat_lon_source_resolves_them_from_its_first_task(
+        self, base_args: dict
+    ) -> None:
+        """Without a grid file the weights follow from the source's own coordinates.
+
+        Args:
+            base_args (dict): Minimal valid keyword arguments for _ConcreteRegridder.
+        """
+        base_args["variables"] = ["temperature"]
+        rg = _ConcreteRegridder(tasks=[(2025, "01"), (2025, "02")], **base_args)
+
+        with (
+            patch.object(rg, "_get_weights", return_value=Path("w.nc")),
+            patch.object(
+                rg, "_load_source_chunk", return_value=rg._source_ds
+            ) as mock_load,
+        ):
+            assert rg._resolve_weights() == Path("w.nc")
+
+        mock_load.assert_called_once_with((2025, "01"), "temperature")

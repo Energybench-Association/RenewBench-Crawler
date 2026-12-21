@@ -24,7 +24,7 @@ from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.stac.status import StatusDefiner
 from rbc.energy.utils.temporal import get_period_bounds, to_utc
-from rbc.publish.stac import DatasetInfo
+from rbc.publish.stac import EnergyDatasetInfo
 from rbc.utils.errors import DataStructureError
 
 SOURCE = "cen"
@@ -55,7 +55,7 @@ REGISTRY_RENAMES = {
 }
 
 # STAC Collection details for CEN, its license and our processing
-CEN_DATASET = DatasetInfo(
+CEN_DATASET = EnergyDatasetInfo(
     sysop=SOURCE,
     sysop_long="Coordinador Eléctrico Nacional (CEN)",
     title="CEN (Chile) {tres_verbose} generation per plant",

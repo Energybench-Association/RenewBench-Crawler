@@ -117,6 +117,8 @@ ALL_SINGLE_LEVEL_VARIABLES = {
     "large_scale_precipitation",  # Large-scale precipitation, m
     "convective_precipitation",  # Convective precipitation, m
     "snowfall",  # Snowfall, m of water equivalent
+    # The Climate Data Store renamed this one to "total_evaporation" and rejects the
+    # old value; the name here is ours and reaches no request, s. VARIABLE_TO_SHORT_PARAM
     "evaporation",  # Evaporation, m of water equivalent
     "runoff",  # Runoff, m
     "total_precipitation",  # Total precipitation, m
@@ -515,6 +517,10 @@ VARIABLE_TO_SHORT_PARAM = {
     "large_scale_precipitation": "lsp",
     "convective_precipitation": "cp",
     "snowfall": "sf",
+    # Requests carry the short code, so the Climate Data Store's rename of the long
+    # value to "total_evaporation" does not reach them. Should a request ever send long
+    # names, this entry and every other one has to be checked against the store's
+    # current vocabulary first.
     "evaporation": "e",
     "runoff": "ro",
     "total_precipitation": "tp",
@@ -717,6 +723,8 @@ class _MARSConfig(TypedDict):
 class _ModelConfig(TypedDict):
     url: str
     start_year: str
+    raw_folder: str
+    temporal_res_folder: str
     MARS: _MARSConfig
     CDS: _CDSConfig
 
@@ -724,6 +732,13 @@ class _ModelConfig(TypedDict):
 MODEL_CONFIG: _ModelConfig = {
     "url": "https://cds.climate.copernicus.eu/api",
     "start_year": "1940",
+    # Raw-data folder convention shared by the downloader (writing files) and
+    # the regridder (finding them) -- see rbc.weather.utils.raw_data_dir().
+    # Named after the regrid source, as every other source's folder is. The
+    # model is ERA5; the "_global" suffix names its domain, so that it lines up
+    # with "icon_dream_global" and "icon_dream_eu".
+    "raw_folder": "era5_global",
+    "temporal_res_folder": "1h",
     "MARS": {
         "dataset": "reanalysis-era5-complete",
         "mars_class": "ea",

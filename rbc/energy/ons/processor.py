@@ -17,7 +17,7 @@ from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.stac.measurement import MeasurementTypeDefiner
 from rbc.energy.utils.temporal import to_utc
-from rbc.publish.stac import DatasetInfo
+from rbc.publish.stac import EnergyDatasetInfo
 from rbc.utils.errors import DataStructureError
 
 SOURCE = "ons"
@@ -39,7 +39,7 @@ ONS_COLUMNS = {
 
 # STAC Collection details for ONS, its license and our processing
 ONS_DATA_URL = "https://dados.ons.org.br/dataset/geracao-usina-2"
-ONS_DATASET = DatasetInfo(
+ONS_DATASET = EnergyDatasetInfo(
     sysop=SOURCE,
     sysop_long="Operador Nacional do Sistema Elétrico (ONS)",
     title="ONS (Brazil) {tres_verbose} generation per plant",

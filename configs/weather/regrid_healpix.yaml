@@ -1,0 +1,16 @@
+paths:
+  dst_dir_raw: /lsdf/kit/scc/projects/renewbench/raw/weather/
+  dst_dir_proc: /lsdf/kit/scc/projects/renewbench/work/weather/run-local  # sbatch: run-$RELEASE
+  resources_dir: /lsdf/kit/scc/projects/renewbench/regrid_resources/
+healpix_min_level: 0
+healpix_max_level:
+  era5_global: 8
+  barra2_r2: 9
+  barra2_c2: 11
+  barra2_c2_20min: 11
+  icon_dream_global: 9
+  icon_dream_eu: 10
+compressor: zlib
+compression_level: 1
+shuffle: true
+block_memory_mb: 8192  # ~20 GB peak RSS on ICON global 3D; below 8192, 3D variables get shorter Zarr chunks

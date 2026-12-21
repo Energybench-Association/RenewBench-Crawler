@@ -6,6 +6,7 @@ from unittest.mock import patch
 import pytest
 from pydantic import ValidationError
 
+from rbc.config import schema as schema_module
 from rbc.config.schema import (
     SCHEMA_REGISTRY,
     AccessAPI,
@@ -153,6 +154,38 @@ def test_config_with_access_rejects_placeholders(
         schema.model_validate(bad_cfg_dict)
 
 
+@pytest.mark.parametrize(
+    "override, expected",
+    [
+        ({}, ("zlib", 1, True)),
+        ({"compression_level": 0}, None),
+        ({"compressor": "lz4"}, None),
+    ],
+    ids=["defaults", "level_zero", "unknown_compressor"],
+)
+def test_regrid_healpix_compression(
+    source_configs: dict, override: dict, expected: tuple | None
+) -> None:
+    """Compression fields fall back to zlib level 1 with shuffle, or are rejected.
+
+    Args:
+        source_configs (dict): Dictionary of all source configurations.
+        override (dict): Compression fields to merge in; empty for defaults.
+        expected (tuple | None): Expected (compressor, level, shuffle), or
+            None if the override is invalid.
+    """
+    schema = SCHEMA_REGISTRY["regrid_healpix"]
+    cfg_dict = {**source_configs["regrid_healpix"], **override}
+
+    if expected is None:
+        with pytest.raises(ValidationError):
+            schema.model_validate(cfg_dict)
+        return
+
+    cfg = schema.model_validate(cfg_dict)
+    assert (cfg.compressor, cfg.compression_level, cfg.shuffle) == expected
+
+
 def test_configured_proc_dir_is_kept(tmp_path: Path) -> None:
     """Happy path: a configured dst_dir_proc is used as is, nothing is derived.
 
@@ -214,14 +247,21 @@ def test_config_leaves_proc_dir_to_processing(
     assert not cfg.paths.dst_dir_proc.exists()
 
 
-def test_publish_config_checks_the_route_urls(source_configs: dict) -> None:
+def test_publish_config_checks_the_route_urls(
+    source_configs: dict, tmp_path: Path
+) -> None:
     """Happy & failure path: only the chosen route's placeholders block publishing.
 
     Args:
         source_configs (dict): Dictionary of all source configurations.
+        tmp_path (Path): Stands in for the LSDF mount, which is not here.
     """
     schema = SCHEMA_REGISTRY["publish"]
-    schema.model_validate(source_configs["publish"]).check_publishable()
+    mounted = {
+        **source_configs["publish"],
+        "lsdf": {"dst_dir_data": str(tmp_path), "dst_dir_inbox": str(tmp_path)},
+    }
+    schema.model_validate(mounted).check_publishable()
 
     placeholders = {
         **source_configs["publish"],
@@ -239,6 +279,37 @@ def test_publish_config_checks_the_route_urls(source_configs: dict) -> None:
     # the LSDF route needs none of the S3 route's URLs
     with pytest.raises(ValueError, match=r"\['url_public'\]"):
         schema.model_validate({**placeholders, "route": "lsdf"}).check_publishable()
+
+
+def test_publish_config_checks_the_lsdf_mount(
+    source_configs: dict, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Happy & failure path: the LSDF route refuses a mount it cannot write to.
+
+    Catches the unmounted LSDF before a run reads anything, instead of at the
+    `mkdir` inside the writer. The directories themselves need not exist yet; the
+    writer makes them, so a writable parent is enough.
+
+    Args:
+        source_configs (dict): Dictionary of all source configurations.
+        tmp_path (Path): Stands in for the mount.
+        monkeypatch (pytest.MonkeyPatch): Closes the mount, which chmod cannot do
+            for a test that may run as root.
+    """
+    schema = SCHEMA_REGISTRY["publish"]
+    config = {
+        **source_configs["publish"],
+        "route": "lsdf",
+        "lsdf": {
+            "dst_dir_data": str(Path(tmp_path, "data")),
+            "dst_dir_inbox": str(Path(tmp_path, "inbox")),
+        },
+    }
+    schema.model_validate(config).check_publishable()
+
+    monkeypatch.setattr(schema_module.os, "access", lambda *_: False)
+    with pytest.raises(ValueError, match=r"lsdf\.dst_dir_data.*lsdf\.dst_dir_inbox"):
+        schema.model_validate(config).check_publishable()
 
 
 def test_publish_config_rejects_unknown_route(source_configs: dict) -> None:

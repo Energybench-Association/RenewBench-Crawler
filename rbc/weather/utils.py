@@ -5,7 +5,10 @@ Shared helper functions and abstract base class for weather data downloaders.
 
 import datetime
 import pickle
+import time
 from abc import ABC, abstractmethod
+from collections.abc import Generator
+from contextlib import contextmanager
 from pathlib import Path
 
 import requests
@@ -76,7 +79,7 @@ class WeatherDownloader(ABC):
         self.output_path.mkdir(parents=True, exist_ok=True)
         self.checkpoint_path = Path(self.output_path, "status.pickle")
 
-        self.checkpoint: dict = self._load_checkpoint()
+        self.checkpoint: dict = load_checkpoint(self.checkpoint_path, self.resume)
 
     def download_data(self) -> None:
         """Download all tasks, skipping completed ones and checkpointing each result."""
@@ -89,7 +92,7 @@ class WeatherDownloader(ABC):
 
             if not self.dry_run:
                 self.checkpoint[task] = success
-                self._save_checkpoint()
+                save_checkpoint(self.checkpoint_path, self.checkpoint)
 
         logger.info("All downloads completed!")
 
@@ -120,33 +123,162 @@ class WeatherDownloader(ABC):
             ValueError: If any variable is invalid or unavailable.
         """
 
-    # ----------------------------------------------------------------
-    # Checkpoint helpers
-    # ----------------------------------------------------------------
-    def _load_checkpoint(self) -> dict:
-        """Load checkpoint from disk if resuming, otherwise return empty dict.
 
-        Returns:
-            dict: Loaded checkpoint or empty dict.
-        """
-        if self.resume and self.checkpoint_path.is_file():
-            logger.info(f"Resuming from checkpoint: '{self.checkpoint_path}'")
-            try:
-                with open(self.checkpoint_path, "rb") as f:
-                    return pickle.load(f)
-            except (EOFError, pickle.UnpicklingError):
-                logger.warning("Checkpoint file is corrupted. Starting fresh.")
-                return {}
+def load_checkpoint(checkpoint_path: Path, resume: bool) -> dict:
+    """Load a checkpoint from disk if resuming, otherwise return an empty dict.
 
-        logger.info("No checkpoint (first run or resume=False). Starting fresh.")
-        return {}
+    Shared by WeatherDownloader and GridRegridder, which both track finished
+    tasks in a pickled dict.
 
-    def _save_checkpoint(self) -> None:
-        """Save checkpoint to disk atomically."""
-        temp_path = self.checkpoint_path.with_suffix(".tmp")
-        with open(temp_path, "wb") as f:
-            pickle.dump(self.checkpoint, f)
-        temp_path.replace(self.checkpoint_path)
+    Args:
+        checkpoint_path (Path): File the checkpoint is stored in.
+        resume (bool): Whether to pick up an existing checkpoint at all.
+
+    Returns:
+        dict: Loaded checkpoint, or empty dict if absent, corrupted, or
+            resume is False.
+    """
+    if resume and checkpoint_path.is_file():
+        logger.info(f"Resuming from checkpoint: '{checkpoint_path}'")
+        try:
+            with open(checkpoint_path, "rb") as f:
+                return pickle.load(f)
+        except (EOFError, pickle.UnpicklingError):
+            logger.warning("Checkpoint file is corrupted. Starting fresh.")
+            return {}
+
+    logger.info("No checkpoint (first run or resume=False). Starting fresh.")
+    return {}
+
+
+def save_checkpoint(checkpoint_path: Path, checkpoint: dict) -> None:
+    """Save a checkpoint to disk atomically.
+
+    Args:
+        checkpoint_path (Path): File the checkpoint is stored in.
+        checkpoint (dict): Checkpoint to persist.
+    """
+    temp_path = checkpoint_path.with_suffix(".tmp")
+    with open(temp_path, "wb") as f:
+        pickle.dump(checkpoint, f)
+    temp_path.replace(checkpoint_path)
+
+
+@contextmanager
+def exclusive_lock(path: Path, timeout: float = 3600.0) -> Generator[None]:
+    """Hold an exclusive lock, so parallel workers take turns at shared work.
+
+    A directory is the lock, since creating one is atomic on POSIX and on the
+    network filesystems these runs write to, unlike advisory locks.
+
+    Args:
+        path (Path): Lock location; ".lock" is appended to it.
+        timeout (float): Seconds to wait before giving up.
+
+    Yields:
+        None: With the lock held.
+
+    Raises:
+        TimeoutError: If the lock is not released within `timeout`, which
+            normally means a previous run died holding it.
+    """
+    lock = path.with_name(f"{path.name}.lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    start = time.time()
+    while True:
+        try:
+            lock.mkdir()
+            break
+        except FileExistsError:
+            if time.time() - start > timeout:
+                raise TimeoutError(
+                    f"Timed out waiting for '{lock}'. If no other run is "
+                    "active, delete it and retry."
+                ) from None
+            time.sleep(0.5)
+    try:
+        yield
+    finally:
+        lock.rmdir()
+
+
+def adopt_marker_files(checkpoint_path: Path, checkpoint: dict) -> dict:
+    """Fold an older run's per-key marker files into a checkpoint dict.
+
+    An interim version recorded one file per finished key in a "status.d"
+    directory. Reading those back keeps a store written that way resumable.
+
+    Args:
+        checkpoint_path (Path): File the checkpoint is stored in.
+        checkpoint (dict): Checkpoint loaded from that file.
+
+    Returns:
+        dict: `checkpoint`, plus any key only the markers knew about.
+    """
+    markers = checkpoint_path.with_suffix(".d")
+    if not markers.is_dir():
+        return checkpoint
+    known = {"-".join(str(part) for part in key) for key in checkpoint}
+    for marker in markers.glob("*.done"):
+        if marker.stem not in known:
+            year, month, variable = marker.stem.split("-", 2)
+            checkpoint[(int(year), month, variable)] = 1
+    return checkpoint
+
+
+def raw_data_dir(base_dir: Path, raw_folder: str, sub_folder: str) -> Path:
+    """Return the canonical raw-data directory for one source/model variant.
+
+    Shared by every WeatherDownloader subclass (writing files) and its
+    matching GridRegridder (finding them), so both always agree on one
+    on-disk convention: "<base_dir>/<raw_folder>/<sub_folder>/". sub_folder
+    is normally a temporal-resolution folder (e.g. "1h", "20min"), but the
+    same convention also covers non-time-indexed data via sub_folder values
+    like "invariant" (BARRA2) or "metadata" (ICON-DREAM).
+
+    Args:
+        base_dir (Path): Root raw-data directory shared by every source.
+        raw_folder (str): This source/model variant's own folder name.
+        sub_folder (str): Temporal-resolution folder, or "invariant"/"metadata".
+
+    Returns:
+        Path: "<base_dir>/<raw_folder>/<sub_folder>/".
+    """
+    return Path(base_dir, raw_folder, sub_folder)
+
+
+def checkpoint_path(resources_dir: Path, model_name: str, time_res: str) -> Path:
+    """Return the regrid checkpoint file for one (model_name, time_res).
+
+    The checkpoint tracks what a `GridRegridder` has finished writing to one
+    repository, so it is keyed like the repository and shared across releases.
+
+    Args:
+        resources_dir (Path): Root for regrid resources, shared across releases.
+        model_name (str): Contract "model_name".
+        time_res (str): "1h" or "20min".
+
+    Returns:
+        Path: "<resources_dir>/<model_name>/<time_res>/status.pickle".
+    """
+    return Path(resources_dir, model_name, time_res, "status.pickle")
+
+
+def weights_cache_dir(resources_dir: Path, model_name: str) -> Path:
+    """Return the ESMF weight-cache directory for one model_name.
+
+    Keyed by model_name only: weights depend solely on horizontal grid
+    geometry, which is identical across temporal resolutions of the same
+    physical grid.
+
+    Args:
+        resources_dir (Path): Root for regrid resources, shared across releases.
+        model_name (str): Contract "model_name".
+
+    Returns:
+        Path: "<resources_dir>/<model_name>/weights_cache/".
+    """
+    return Path(resources_dir, model_name, "weights_cache")
 
 
 def get_short_param(variable: str, mapping: dict[str, str]) -> str:

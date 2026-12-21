@@ -10,8 +10,11 @@ import requests
 
 from rbc.weather.utils import (
     WeatherDownloader,
+    checkpoint_path,
     download_file_streaming,
     get_short_param,
+    save_checkpoint,
+    weights_cache_dir,
 )
 
 
@@ -191,20 +194,20 @@ class TestInit:
 
 
 # ----------------------------------
-# WeatherDownloader._save_checkpoint
+# save_checkpoint
 # ----------------------------------
 class TestSaveCheckpoint:
-    """Tests for WeatherDownloader._save_checkpoint.
+    """Tests for save_checkpoint.
 
     Verifies that the checkpoint is written to disk and that no temporary
     artefacts are left behind after a successful save.
     """
 
     def test_writes_checkpoint_to_disk(self, base_args: dict) -> None:
-        """Checkpoint is persisted to disk after _save_checkpoint."""
+        """Checkpoint is persisted to disk after save_checkpoint."""
         dl = _ConcreteDownloader(**base_args)
         dl.checkpoint[(2020, "01", "var_a")] = 1
-        dl._save_checkpoint()
+        save_checkpoint(dl.checkpoint_path, dl.checkpoint)
 
         with open(dl.checkpoint_path, "rb") as f:
             loaded = pickle.load(f)
@@ -213,7 +216,7 @@ class TestSaveCheckpoint:
     def test_atomic_write_no_tmp_left_behind(self, base_args: dict) -> None:
         """Temporary .tmp file is removed after a successful save."""
         dl = _ConcreteDownloader(**base_args)
-        dl._save_checkpoint()
+        save_checkpoint(dl.checkpoint_path, dl.checkpoint)
         assert not dl.checkpoint_path.with_suffix(".tmp").exists()
 
 
@@ -254,7 +257,7 @@ class TestDownloadData:
         task = (2020, "01", "var_a")
         dl = _ConcreteDownloader(tasks=[task], **base_args)
 
-        with patch.object(dl, "_save_checkpoint") as mock_save:
+        with patch("rbc.weather.utils.save_checkpoint") as mock_save:
             dl.download_data()
 
         mock_save.assert_called_once()
@@ -276,7 +279,7 @@ class TestDownloadData:
         task = (2020, "01", "var_a")
         dl = _ConcreteDownloader(tasks=[task], **base_args)
 
-        with patch.object(dl, "_save_checkpoint") as mock_save:
+        with patch("rbc.weather.utils.save_checkpoint") as mock_save:
             dl.download_data()
 
         mock_save.assert_not_called()
@@ -331,6 +334,50 @@ class TestAbstractMethods:
                 dry_run=False,
                 resume=False,
             )
+
+
+# ----------------------------------
+# checkpoint_path
+# ----------------------------------
+class TestCheckpointPath:
+    """Tests for the checkpoint_path utility function."""
+
+    def test_one_checkpoint_per_model_and_time_res(self, tmp_path: Path) -> None:
+        """Returns "<resources_dir>/<model_name>/<time_res>/status.pickle".
+
+        Guards the bug this replaced: one checkpoint shared across model
+        variants wrongly marked a variant done because another had run.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = checkpoint_path(tmp_path, "barra2_c2", "1h")
+
+        assert path == Path(tmp_path, "barra2_c2", "1h", "status.pickle")
+        assert path != checkpoint_path(tmp_path, "barra2_c2", "20min")
+        assert path != checkpoint_path(tmp_path, "barra2_r2", "1h")
+
+
+# ----------------------------------
+# weights_cache_dir
+# ----------------------------------
+class TestWeightsCacheDir:
+    """Tests for the weights_cache_dir utility function."""
+
+    def test_one_cache_per_model(self, tmp_path: Path) -> None:
+        """Returns "<resources_dir>/<model_name>/weights_cache/", keyed by model.
+
+        Weights depend only on horizontal grid geometry, so the two temporal
+        resolutions of one model share them, and two models never do.
+
+        Args:
+            tmp_path (Path): Pytest-provided temporary directory.
+        """
+        path = weights_cache_dir(tmp_path, "barra2_c2")
+
+        assert path == Path(tmp_path, "barra2_c2", "weights_cache")
+        assert path == weights_cache_dir(tmp_path, "barra2_c2")
+        assert path != weights_cache_dir(tmp_path, "barra2_r2")
 
 
 # ----------------------------------

@@ -100,6 +100,9 @@ started, the following are available:
 - [**Usage guide**](docs/guide_usage.md):
   How to run the provided scripts of this repository (command-line interface,
   config files, output locations).
+- [**HEALPix regridding**](docs/healpix_regridding.md):
+  How the weather sources are resampled onto the shared HEALPix pyramid,
+  including the separate conda/micromamba environment that step requires.
 - [**Coordinate finding**](docs/coordinate_finding.md):
   How energy generating entities are located (locator sources, matching strategy,
   examples) and how to run and compare coordinate finding.

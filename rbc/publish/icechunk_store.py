@@ -76,7 +76,9 @@ def get_storage_location(
 
 
 def open_or_create_repository(
-    storage: StorageInfo, publish_cfg: PublishConfig | None = None
+    storage: StorageInfo,
+    publish_cfg: PublishConfig | None = None,
+    config: ic.RepositoryConfig | None = None,
 ) -> ic.Repository:
     """Open the repository at a location, or create it there.
 
@@ -87,6 +89,10 @@ def open_or_create_repository(
         storage (StorageInfo): The repository's location (s. `get_storage_location`).
         publish_cfg (PublishConfig | None, optional): Where releases are published, only
             needed for a published repository. Defaults to None.
+        config (ic.RepositoryConfig | None, optional): Repository settings, for a store
+            whose defaults don't fit -- a HEALPix pyramid needs manifest splitting
+            (s. `rbc.weather.regridding.store.repository_config`). The caller persists
+            it with `Repository.save_config()`. Defaults to None, icechunk's own.
 
     Returns:
         ic.Repository: The opened repository.
@@ -117,10 +123,12 @@ def open_or_create_repository(
             access_key_id=key,
             secret_access_key=secret,
         )
-        return ic.Repository.open_or_create(s3)
+        return ic.Repository.open_or_create(s3, config=config)
 
     path.mkdir(parents=True, exist_ok=True)
-    return ic.Repository.open_or_create(ic.local_filesystem_storage(str(path)))
+    return ic.Repository.open_or_create(
+        ic.local_filesystem_storage(str(path)), config=config
+    )
 
 
 class EnergyIcechunkWriter:

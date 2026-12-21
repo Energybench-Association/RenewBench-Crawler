@@ -3,10 +3,11 @@
 Schema definitions for different data sources.
 """
 
+import os
 from pathlib import Path
 from typing import Literal, Type
 
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ----------------------------------
@@ -327,6 +328,50 @@ class Barra2Config(PathValidation, BaseModel):
     paths: Paths
 
 
+class RegridPaths(BaseModel):
+    """Filesystem paths used by the HEALPix regridding pipeline.
+
+    Unlike `Paths`, `dst_dir_proc` has no default: a regrid run writes its logs and
+    STAC output into the release's own work directory, which the sbatch sets.
+
+    Attributes:
+        dst_dir_raw (Path): Shared root for all sources' raw data.
+        dst_dir_proc (Path): Work directory of the run.
+        resources_dir (Path): Shared root for the ESMF weight cache and the regrid
+            checkpoints, kept across releases (s.
+            `rbc.weather.utils.weights_cache_dir`).
+    """
+
+    dst_dir_raw: Path
+    dst_dir_proc: Path
+    resources_dir: Path
+
+
+class RegridHealpixConfig(PathValidation, BaseModel):
+    """Configuration schema for the HEALPix regridding pipeline.
+
+    Attributes:
+        source (Literal): Name of the data source.
+        paths (RegridPaths): Paths pydantic model for paths.
+        healpix_min_level (int): Shared coarsest HEALPix level across sources.
+        healpix_max_level (dict[str, int]): Finest HEALPix level per source.
+        compressor (Literal): Zarr compression codec; "none" writes raw bytes.
+        compression_level (int): Codec level, >= 1.
+        shuffle (bool): Byte-shuffle filter before compressing, as NetCDF does.
+        block_memory_mb (int): How much of a pyramid to compute and write at
+            a time.
+    """
+
+    source: Literal["regrid_healpix"] = "regrid_healpix"
+    paths: RegridPaths
+    healpix_min_level: int
+    healpix_max_level: dict[str, int]
+    compressor: Literal["zlib", "zstd", "none"] = "zlib"
+    compression_level: int = Field(default=1, ge=1)
+    shuffle: bool = True
+    block_memory_mb: int = Field(default=512, ge=1)
+
+
 # ----------------------------------
 # Coordinate finding schemas
 # ----------------------------------
@@ -366,6 +411,25 @@ class PublishLsdf(BaseModel):
 
     dst_dir_data: Path
     dst_dir_inbox: Path
+
+
+def _can_be_created(path: Path) -> bool:
+    """Say whether a directory exists or could be made, without making it.
+
+    The writer creates its own directories, so what matters is not that `path` is
+    there but that something above it is and takes a write. An unmounted LSDF fails
+    this: nothing under the mount point exists, and the root above it takes nothing.
+
+    Args:
+        path (Path): The directory a run would write into.
+
+    Returns:
+        bool: True if `path` or its nearest existing parent is writable.
+    """
+    for candidate in [path, *path.parents]:
+        if candidate.exists():
+            return os.access(candidate, os.W_OK)
+    return False
 
 
 class PublishS3(BaseModel):
@@ -416,10 +480,15 @@ class PublishConfig(BaseModel):
     chunks: PublishChunks = PublishChunks()
 
     def check_publishable(self) -> None:
-        """Check the URLs publishing on the chosen route needs hold real values.
+        """Check that publishing on the chosen route can work before anything is read.
+
+        The LSDF route writes into a mounted filesystem, so its directories are
+        checked here rather than at the `mkdir` deep inside the writer, where the
+        failure reads as a missing parent somewhere under the mount point.
 
         Raises:
-            ValueError: If any of them still holds its placeholder, naming them all.
+            ValueError: If a URL still holds its placeholder, naming them all, or if
+                the LSDF route's directories are not writable here.
         """
         urls = {"url_public": self.url_public}
         if self.route == "s3":
@@ -432,6 +501,22 @@ class PublishConfig(BaseModel):
                 f"Publishing needs real values for {unset} (pass them with -o "
                 f"key=value or a local config), or run with --no-publish."
             )
+
+        if self.route == "lsdf":
+            directories = {
+                "lsdf.dst_dir_data": self.lsdf.dst_dir_data,
+                "lsdf.dst_dir_inbox": self.lsdf.dst_dir_inbox,
+            }
+            if closed := [
+                f"{name}='{path}'"
+                for name, path in directories.items()
+                if not _can_be_created(path)
+            ]:
+                raise ValueError(
+                    f"Publishing on the 'lsdf' route writes to {closed}, which cannot "
+                    "be written here. Mount the LSDF, pass another path with "
+                    "-o key=value, or run with --no-publish."
+                )
 
 
 # ----------------------------------
@@ -453,6 +538,7 @@ SCHEMA_REGISTRY: dict[str, Type[BaseModel]] = {
     "era5": Era5Config,
     "icon_dream_eu": IconDreamEuConfig,
     "icon_dream_global": IconDreamGlobalConfig,
+    "regrid_healpix": RegridHealpixConfig,
     "coordinates": CoordinatesConfig,
     "publish": PublishConfig,
 }

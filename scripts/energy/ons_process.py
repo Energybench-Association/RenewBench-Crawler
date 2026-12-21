@@ -76,12 +76,17 @@ def main() -> None:
     args = parse_arguments()
     overrides = parse_key_value_pairs(args.cfg_options) if args.cfg_options else None
 
-    cfg = load_config(source=SOURCE, overrides=overrides)
+    # One "-o" set serves all three schemas, so every call checks its keys against
+    # all three: else a key meant for one of them would read as a typo in the others.
+    shared = (SOURCE, "coordinates", "publish")
+    cfg = load_config(source=SOURCE, overrides=overrides, shared_with=shared)
     coordinates_cfg = cast(
-        CoordinatesConfig, load_config(source="coordinates", overrides=overrides)
+        CoordinatesConfig,
+        load_config(source="coordinates", overrides=overrides, shared_with=shared),
     )
     publish_cfg = cast(
-        PublishConfig, load_config(source="publish", overrides=overrides)
+        PublishConfig,
+        load_config(source="publish", overrides=overrides, shared_with=shared),
     )
     setup_logging(output_dir=cfg.paths.dst_dir_proc)
 
