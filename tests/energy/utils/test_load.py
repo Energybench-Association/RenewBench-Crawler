@@ -198,12 +198,9 @@ class TestLoadRuns:
         """
         _write(Path(tmp_path, "cen", "15min"), "2024-01-01", [{"central": "TER ALPHA"}])
 
-        def load(files: tuple[Path, ...], sysop: str) -> pd.DataFrame:
-            if files[0].parent.name == "15min":
-                raise ValueError("unreadable")
-            return pd.DataFrame({"central": ["TER ALPHA"]})
-
-        with patch("rbc.energy.utils.load._load_ege_rows", side_effect=load):
+        # directories are read in order: "15min", then "1h"
+        loaded = [ValueError("unreadable"), pd.DataFrame({"central": ["TER ALPHA"]})]
+        with patch("rbc.energy.utils.load._load_ege_rows", side_effect=loaded):
             runs = list(load_runs([Path(tmp_path, "cen")], sysop="cen"))
 
         assert [run.name for run in runs] == ["1h"]
@@ -294,11 +291,10 @@ class TestLoadEgeRows:
         ege_rows = _load_ege_rows(files, sysop="cen")
         run = Run(sysop="cen", name="1h", zone=None, files=files, df=ege_rows)
 
-        def dedupe(r: Run) -> pd.DataFrame:
-            pipeline = DefaultPipeline(run=r)
-            return pipeline._step_dedupe(pd.DataFrame())
-
-        pd.testing.assert_frame_equal(dedupe(run), dedupe(replace(run, df=full)))
+        out = DefaultPipeline(run=run)._step_dedupe(pd.DataFrame())
+        run_full = replace(run, df=full)
+        expected = DefaultPipeline(run=run_full)._step_dedupe(pd.DataFrame())
+        pd.testing.assert_frame_equal(out, expected)
 
     @pytest.mark.parametrize(
         "days",

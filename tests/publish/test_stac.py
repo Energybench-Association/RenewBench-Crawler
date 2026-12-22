@@ -318,15 +318,14 @@ def test_validate_names_the_invalid_record() -> None:
     """Failure path: an invalid Item raises with its ID and the schema's reason."""
     coll, items = _built()
 
-    def _reject_op_a(obj: dict) -> None:
-        if obj["id"] == "op_a":
-            raise STACValidationError(
-                "Validation failed against schema at https://example.org/energy.json\n"
-                "'energy:fuel_type' is a required property"
-            )
+    error = STACValidationError(
+        "Validation failed against schema at https://example.org/energy.json\n"
+        "'energy:fuel_type' is a required property"
+    )
 
     with (
-        patch.object(stac, "validate_dict", side_effect=_reject_op_a),
+        # the Collection is valid, its first Item isn't
+        patch.object(stac, "validate_dict", side_effect=[None, error]),
         pytest.raises(
             ValueError,
             match="STAC Feature 'op_a' is invalid: 'energy:fuel_type' is a required",

@@ -790,18 +790,17 @@ def test_skipped_hour_placeholders_kept_for_review(
         make_processor (Callable): Factory for processors.
         tmp_path (Path): Pytest-provided temporary directory.
     """
-    prepare = CenProcessor._prepare_for_zarr
-
-    def with_placeholder(
-        self: CenProcessor, df: pd.DataFrame, day: str
-    ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-        out, _ = prepare(self, df, day)
-        # one row per day, as if its hour had been skipped
-        return out, {"skipped_hour_placeholders": df.head(1)}
-
+    # one placeholder row per day, as if its hour had been skipped
+    prepared = [
+        (
+            pd.DataFrame({"id": [_gid("1")], "timestamp": [start], "value": [5.0]}),
+            {"skipped_hour_placeholders": pd.DataFrame({"id": [_gid("1")]})},
+        )
+        for start in (T0, T1)
+    ]
     _write_raw(Path(tmp_path, "raw", "cen", "1h"))  # 2024-01-01 and 2024-01-02
     with (
-        patch.object(CenProcessor, "_prepare_for_zarr", with_placeholder),
+        patch.object(CenProcessor, "_prepare_for_zarr", side_effect=prepared),
         patch.object(processing, "build_map"),
         patch.object(processing, "validate", _skip),
     ):
@@ -822,17 +821,10 @@ def test_file_error_names_the_file(make_processor: Callable, tmp_path: Path) -> 
         make_processor (Callable): Factory for processors.
         tmp_path (Path): Pytest-provided temporary directory.
     """
-    prepare = CenProcessor._prepare_for_zarr
-
-    def twice(
-        self: CenProcessor, df: pd.DataFrame, day: str
-    ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-        out, kept_out = prepare(self, df, day)
-        return pd.concat([out, out.head(1)]), kept_out
-
+    twice = pd.DataFrame({"id": [_gid("1")] * 2, "timestamp": [T0] * 2, "value": 5.0})
     _write_raw(Path(tmp_path, "raw", "cen", "1h"))  # 2024-01-01 and 2024-01-02
     with (
-        patch.object(CenProcessor, "_prepare_for_zarr", twice),
+        patch.object(CenProcessor, "_prepare_for_zarr", return_value=(twice, {})),
         patch.object(processing, "build_map"),
         pytest.raises(DataStructureError, match="given twice") as error,
     ):
