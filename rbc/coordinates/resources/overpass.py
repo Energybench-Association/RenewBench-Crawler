@@ -218,8 +218,9 @@ def active_endpoints() -> list[str]:
 def post_overpass(query: str, label: str) -> dict | None:
     """Post a query to each active Overpass endpoint in turn, return the first usable answer.
 
-    A rate-limited or busy endpoint (HTTP 429/502/503/504) is retried once. An endpoint
-    banning us (HTTP 403/406, or an "error" with HTTP 200) is skipped for the rest of the run.
+    A rate-limited or busy endpoint (HTTP 429/502/503/504) is retried (s. MAX_RETRIES). An
+    endpoint banning us (HTTP 403/406, or an "error" with HTTP 200) is skipped for the rest
+    of the run.
     Any other failure moves on to the next endpoint: A network or server error, a runtime
     error in the remark, or an answer without elements. A rejected query (HTTP 400) stops
     right away, since it would fail everywhere.
