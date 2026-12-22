@@ -193,12 +193,13 @@ current one.
 
 ### Comparing releases
 
-To see how a change impacted a system operator's processed metadata, a script is availbale
+To see how a change impacted a system operator's processed metadata, a script is available
 to compare the STAC records of two of its releases:
 ```commandline
 python -m scripts.energy.compare_releases -s <source> -b <earlier release> -a <later release>
 ```
 
-Per resolution, it lists the changed Items and how many records changed, with examples.
-The release itself and what differs on every run (creation time, snapshot, code version)
-don't count as changes.
+Per resolution, it lists every field that changed, with the number of Items affected and
+examples. New Items are listed separately, with the reason they were split off (e.g. a new
+name). The release itself, what differs on every run (creation time, snapshot, code version)
+and fields that only repeat others (e.g. an Item's title) don't count as changes.

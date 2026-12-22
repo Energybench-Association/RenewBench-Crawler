@@ -4,8 +4,10 @@
 Pairs an operator's Collections of both releases by resolution (e.g. "aeso-pt1h") and
 their Items by ID, then counts per field how many records changed, grouped by their change
 (only what differs: list elements removed/added, the changed part of a string, how far a
-point moved). The release tag itself (in IDs, titles, keywords) and what differs on every
-run anyway (creation time, snapshot, code version) are not counted as changes.
+point moved). New Items are grouped by why they were split off (the fields that changed
+since their EGE's previous variant). The release tag itself (in IDs, titles, keywords), what
+differs on every run anyway (creation time, snapshot, code version) and fields repeating
+another one are not counted as changes.
 
     $ python -m scripts.energy.compare_releases -s aeso -b v0.0.2 -a v0.0.3
     $ python -m scripts.energy.compare_releases -s cen -b v0.1.2 -a v0.1.3 -d 10
@@ -21,6 +23,7 @@ from typing import Any
 
 from rbc.config.loader import load_config
 from rbc.config.schema import SCHEMA_REGISTRY
+from rbc.energy.utils.processing import STAC_SPLIT_COLS
 from rbc.energy.utils.spatial import get_distance_km
 
 COLLECTION = "(collection)"  # the Collection's key among the Items' IDs
@@ -34,6 +37,12 @@ ALWAYS_CHANGING = (
     r"properties\.created",
     r"assets\.\w+\.icechunk:snapshot",
     r"providers\[\d+\]\.processing:software",
+)
+
+# Fields that only repeat others (an Item's entity_name, and start_datetime/end_datetime)
+REPEATING = (
+    r"properties\.title",
+    r"(properties|assets\.\w+)\.cube:dimensions\.time\.extent",
 )
 
 
@@ -90,7 +99,9 @@ def main() -> None:
         cfg = load_config(source=args.sysop, overrides=no_key)
         stac_dir = Path(cfg.paths.dst_dir_proc, "stac")  # type: ignore[attr-defined]
 
-    ignored = re.compile(rf"^({'|'.join([*ALWAYS_CHANGING, *args.ignore])})")
+    ignored = re.compile(
+        rf"^({'|'.join([*ALWAYS_CHANGING, *REPEATING, *args.ignore])})"
+    )
 
     # resolution (e.g. "aeso-pt1h") → the Collection directory of each release
     dirs: dict[str, dict[str, Path]] = defaultdict(dict)
@@ -128,11 +139,35 @@ def main() -> None:
             f"  Items  {len(before) - 1:>6} → {len(after) - 1:>6}  "
             f"({len(new)} new, {len(gone)} gone)"
         )
-        for label, ids in (("new", new), ("gone", gone)):
-            if ids:
-                print(
-                    f"    {label}: {ids[: args.detail]}{' ...' * (len(ids) > args.detail)}"
-                )
+        if gone:
+            print(f"    gone: {list_ids(gone, args.detail)}")
+
+        # why each new Item exists: what changed since its EGE's previous variant
+        # (variants: EGE ID → its Items by start)
+        variants: dict[str, list[str]] = defaultdict(list)
+        for rid in sorted(
+            set(after) - {COLLECTION},
+            key=lambda rid: after[rid]["properties.start_datetime"],
+        ):
+            ege_id = after[rid].get("assets.data.icechunk:entity_id", rid)
+            variants[ege_id].append(rid)
+        previous = {
+            rid: prev for rids in variants.values() for prev, rid in zip(rids, rids[1:])
+        }
+        reasons: dict[str, list[str]] = defaultdict(list)
+        for rid in new:
+            if rid not in previous:
+                reasons["new EGE"].append(rid)
+                continue
+            split_by = [
+                col
+                for col in STAC_SPLIT_COLS
+                if after[rid].get(f"properties.energy:{col}")
+                != after[previous[rid]].get(f"properties.energy:{col}")
+            ]
+            reasons[f"split by {', '.join(split_by)}"].append(rid)
+        for reason, rids in sorted(reasons.items(), key=lambda kv: -len(kv[1])):
+            print(f"    {len(rids)}× {reason}\n        {list_ids(rids, args.detail)}")
 
         # field → [(record ID, before, after)] for every record in both releases
         changes: dict[str, list[tuple[str, Any, Any]]] = defaultdict(list)
@@ -148,6 +183,21 @@ def main() -> None:
             f"{' (incl. the Collection)' * (COLLECTION in changed)}"
         )
         shared = len(set(before) & set(after))
+
+        # fields every Item gained or lost: named only, as listing their values says little
+        for label, side in (("new", 1), ("gone", 2)):
+            fields = [
+                field
+                for field, diffs in changes.items()
+                if 0 < len({rid for rid, *_ in diffs} - {COLLECTION}) == shared - 1
+                and all(diff[side] is None for diff in diffs)
+            ]
+            if fields:
+                print(f"\n  {label} on all {shared - 1} Items (values not listed):")
+            for field in fields:
+                print(f"    {field}")
+                del changes[field]
+
         for field, diffs in sorted(changes.items(), key=lambda kv: -len(kv[1])):
             # change (only what differs) → the records changed that way
             groups: dict[str, list[str]] = defaultdict(list)
@@ -219,11 +269,7 @@ def main() -> None:
             print(f"\n  {field}: {len(diffs)} of {shared}")
             ranked = sorted(groups.items(), key=lambda kv: -len(kv[1]))
             for change, rids in ranked[:MAX_CHANGES]:
-                listed = ", ".join(rids[: args.detail])
-                if len(rids) == shared:
-                    listed = "all"
-                elif len(rids) > args.detail:
-                    listed += f", … +{len(rids) - args.detail}"
+                listed = "all" if len(rids) == shared else list_ids(rids, args.detail)
                 print(f"    {len(rids)}× {change}\n        {listed}")
             if len(ranked) > MAX_CHANGES:
                 print(f"    … +{len(ranked) - MAX_CHANGES} other changes")
@@ -232,6 +278,20 @@ def main() -> None:
 # ------------------------------------------------------------------
 # Helpers
 # ------------------------------------------------------------------
+def list_ids(rids: list[str], detail: int) -> str:
+    """List the first record IDs, and how many more there are.
+
+    Args:
+        rids (list[str]): The record IDs.
+        detail (int): How many of them to list.
+
+    Returns:
+        str: The list, e.g. "cen-10, cen-100, cen-101, … +12".
+    """
+    more = f", … +{len(rids) - detail}" if len(rids) > detail else ""
+    return ", ".join(rids[:detail]) + more
+
+
 def flatten(value: Any, path: str, release: str) -> dict[str, Any]:
     """Flatten a STAC record into {field path: value}, with the release tag masked.
 
