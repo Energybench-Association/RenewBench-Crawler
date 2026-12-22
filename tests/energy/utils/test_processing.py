@@ -24,6 +24,11 @@ from rbc.utils.errors import DataStructureError
 START = pd.Timestamp("2024-01-01 03:00", tz="UTC")  # a local midnight, e.g. UTC-3
 
 
+T0, T1, T2 = pd.to_datetime(
+    ["2024-01-01 03:00", "2024-02-01 03:00", "2024-03-01 03:00"], utc=True
+)
+
+
 class MockProcessor(EnergyProcessor):
     """A dummy child class to test EnergyProcessor logic directly."""
 
@@ -64,7 +69,7 @@ class MockProcessor(EnergyProcessor):
         Returns:
             pd.DataFrame: No fields for any EGE.
         """
-        return pd.DataFrame(index=pd.Index([], name="id"))
+        return pd.DataFrame(index=pd.MultiIndex.from_tuples([], names=["id", "since"]))
 
 
 @pytest.fixture
@@ -230,7 +235,8 @@ class TestEnergyProcessorPrepareForStac:
         """Happy path: STAC data has the layout's columns, empty where not provided.
 
         So every operator's output has the same columns, whatever it reports; columns
-        outside the layout (e.g. one only `_get_own_ids` reads) are dropped.
+        outside the layout (e.g. one only `_get_own_ids` reads) are dropped. The name is
+        the raw rows' (AEMO's "unit_code").
 
         Args:
             processor (MockProcessor): Instance of the MockProcessor class.
@@ -238,7 +244,13 @@ class TestEnergyProcessorPrepareForStac:
         df_ege_locators = pd.DataFrame(
             {"id": ["a"], SYSOP_NAME_COL: ["SOL A"], SYSOP_CODE_COL: ["1"]}
         )
-        fields = pd.DataFrame({"fuel_type": ["solar"], "ceg": ["X"]}, index=["a"])
+        df_ege_sysop = pd.DataFrame(
+            {"id": ["a"], "since": [T0], "unit_code": ["SOLA1"]}
+        )
+        fields = pd.DataFrame(
+            {"fuel_type": ["solar"], "ceg": ["X"]},
+            index=pd.MultiIndex.from_tuples([("a", T0)], names=["id", "since"]),
+        )
         empty_series = pd.Series(dtype=object)
         none_series = pd.Series([None])
 
@@ -247,19 +259,21 @@ class TestEnergyProcessorPrepareForStac:
             patch("rbc.energy.utils.processing.geometries", return_value=none_series),
         ):
             df_stac = processor._prepare_for_stac(
-                df_ege_locators, pd.DataFrame(), empty_series, empty_series
+                df_ege_locators, df_ege_sysop, empty_series, empty_series
             )
 
         assert list(df_stac.columns) == STAC_COLS
         row = df_stac.loc[0]
-        row_vals = ["a", "SOL A", "solar"]
-        assert row[["id", "entity_name", "fuel_type"]].tolist() == row_vals
+        row_vals = ["a", T0, "SOLA1", "solar"]
+        assert row[["id", "since", "entity_name", "fuel_type"]].tolist() == row_vals
         assert pd.isna(row["operator"])
 
     def test_prepare_for_stac_defaults_in_empty_fields(
         self, processor: MockProcessor
     ) -> None:
         """Happy path: a STAC default fills an EGE's empty field, not one the hook gave.
+
+        An EGE without raw rows keeps coordinate finding's name.
 
         Args:
             processor (MockProcessor): Instance of the MockProcessor class.
@@ -271,7 +285,15 @@ class TestEnergyProcessorPrepareForStac:
                 SYSOP_CODE_COL: ["1", "2", "3"],
             }
         )
-        fields = pd.DataFrame({"entity_type": ["portfolio", None]}, index=["a", "b"])
+        df_ege_sysop = pd.DataFrame(
+            {"id": ["a", "b"], "since": [T0, T0], "unit_code": ["A", "B"]}
+        )
+        fields = pd.DataFrame(
+            {"entity_type": ["portfolio", None]},
+            index=pd.MultiIndex.from_tuples(
+                [("a", T0), ("b", T0)], names=["id", "since"]
+            ),
+        )
         defaults = {"entity_type": "facility", "measurement_type": "gross_output"}
         empty_series = pd.Series(dtype=object)
         none_series = pd.Series([None] * 3)
@@ -282,25 +304,80 @@ class TestEnergyProcessorPrepareForStac:
             patch("rbc.energy.utils.processing.geometries", return_value=none_series),
         ):
             df_stac = processor._prepare_for_stac(
-                df_ege_locators, pd.DataFrame(), empty_series, empty_series
+                df_ege_locators, df_ege_sysop, empty_series, empty_series
             )
 
         assert df_stac["entity_type"].tolist() == ["portfolio", "facility", "facility"]
         assert set(df_stac["measurement_type"]) == {"gross_output"}
         assert df_stac["status"].isna().all()  # no default: stays empty
+        assert df_stac["entity_name"].tolist() == ["A", "B", "C"]
 
-    def test_prepare_for_stac_ege_twice_raises(self, processor: MockProcessor) -> None:
-        """Failure path: fields giving an EGE two rows raise, rather than two Items one ID.
+    def test_prepare_for_stac_variants_merge_unless_split_cols_change(
+        self, processor: MockProcessor
+    ) -> None:
+        """Happy path: an EGE's variants merge where none of STAC_SPLIT_COLS changes.
+
+        A name spelled differently (same normalized) or a new capacity don't start an
+        Item; the merged variant starts at the first's "since", with the later's values.
+        A new fuel does, and a new name with it in the same file is still one Item.
+
+        Args:
+            processor (MockProcessor): Instance of the MockProcessor class.
+        """
+        df_ege_locators = pd.DataFrame(
+            {"id": ["a"], SYSOP_NAME_COL: ["SOL A"], SYSOP_CODE_COL: ["1"]}
+        )
+        df_ege_sysop = pd.DataFrame(
+            {
+                "id": ["a"] * 3,
+                "since": [T0, T1, T2],
+                "unit_code": ["SOL A", "Sol-A", "A"],
+            }
+        )
+        fields = pd.DataFrame(
+            {
+                "fuel_type": ["solar", "solar", "hybrid"],
+                "hybrid_fuel_types": [None, None, ["solar", "storage"]],
+                "generation_capacity": [10.0, 12.0, 15.0],
+            },
+            index=pd.MultiIndex.from_tuples(
+                [("a", T0), ("a", T1), ("a", T2)], names=["id", "since"]
+            ),
+        )
+        empty_series = pd.Series(dtype=object)
+        none_series = pd.Series([None] * 2)
+
+        with (
+            patch.object(processor, "_get_stac_fields", return_value=fields),
+            patch("rbc.energy.utils.processing.geometries", return_value=none_series),
+        ):
+            df_stac = processor._prepare_for_stac(
+                df_ege_locators, df_ege_sysop, empty_series, empty_series
+            )
+
+        cols = ["since", "entity_name", "fuel_type", "generation_capacity"]
+        assert df_stac[cols].values.tolist() == [
+            [T0, "Sol-A", "solar", 12.0],
+            [T2, "A", "hybrid", 15.0],
+        ]
+
+    def test_prepare_for_stac_variant_twice_raises(
+        self, processor: MockProcessor
+    ) -> None:
+        """Failure path: fields giving a variant two rows raise, rather than two Items one ID.
 
         Args:
             processor (MockProcessor): Instance of the MockProcessor class.
         """
         df_ege_locators = pd.DataFrame({"id": ["a"], SYSOP_NAME_COL: ["SOL A"]})
-        fields = pd.DataFrame({"fuel_type": ["solar", "wind"]}, index=["a", "a"])
+        fields = pd.DataFrame(
+            {"fuel_type": ["solar", "wind"]},
+            index=pd.MultiIndex.from_tuples([("a", T0)] * 2, names=["id", "since"]),
+        )
         empty_series = pd.Series(dtype=object)
 
         with patch.object(processor, "_get_stac_fields", return_value=fields):
-            with pytest.raises(ValueError, match="1 EGEs more than one row"):
+            with pytest.raises(ValueError, match="1 EGE variants more than one row"):
                 processor._prepare_for_stac(
                     df_ege_locators, pd.DataFrame(), empty_series, empty_series
                 )

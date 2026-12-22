@@ -90,7 +90,7 @@ class FuelTypeDefiner:
         self.fuels = normalize_keys(fuels)
         self.fuels_per_ege = normalize_keys(fuels_per_ege or {})
 
-    def map(self, df: pd.DataFrame) -> pd.DataFrame:
+    def map(self, df: pd.DataFrame, by: tuple[str, ...] = ("id",)) -> pd.DataFrame:
         """Get each EGE's STAC fuel fields from its reported fuels.
 
         Each EGE has at least one fuel type (with a fuel subtype if it reports one). If it
@@ -98,22 +98,24 @@ class FuelTypeDefiner:
         defined as a hybrid.
 
         Args:
-            df (pd.DataFrame): The EGE rows with "id", "fuel_type" and "fuel_subtype" columns,
-                as the operator reports them (several rows per EGE).
+            df (pd.DataFrame): The EGE rows with the `by` columns, "fuel_type" and
+                "fuel_subtype", as the operator reports them (several rows per EGE).
+            by (tuple[str, ...], optional): The columns to define the fields per, "id"
+                first, e.g. ("id", "since") for each variant of an EGE. Defaults to ("id",).
 
         Returns:
-            pd.DataFrame: The dataframe indexed by EGE ID with STAC values in columns
-                "fuel_type", "fuel_subtype" (=list) and "hybrid_fuel_types" (=list; only
-                for hybrids).
+            pd.DataFrame: The dataframe indexed by the `by` columns with STAC values in
+                columns "fuel_type", "fuel_subtype" (=list) and "hybrid_fuel_types" (=list;
+                only for hybrids).
 
         Raises:
             DataStructureError: If a reported fuel has no mapping (or an EGE none of its own),
                 listing all of them.
         """
-        rows: list[tuple[str, str, str | None]] = []
+        rows: list[tuple] = []
         unknown: set[tuple] = set()
-        cols = ["id", "fuel_type", "fuel_subtype"]
-        for ege_id, main, sub in df[cols].drop_duplicates().itertuples(index=False):
+        cols = [*by, "fuel_type", "fuel_subtype"]
+        for *keys, main, sub in df[cols].drop_duplicates().itertuples(index=False):
             raw = (
                 main if isinstance(main, str) else None,
                 sub if isinstance(sub, str) else None,
@@ -122,9 +124,9 @@ class FuelTypeDefiner:
             fuel: Fuels | None
 
             if key in self.fuels_per_ege:
-                fuel = self.fuels_per_ege[key].get(ege_id)
+                fuel = self.fuels_per_ege[key].get(keys[0])  # by the EGE's ID
                 if fuel is None:
-                    unknown.add((*raw, ege_id))  # as the operator spells it
+                    unknown.add((*raw, keys[0]))  # as the operator spells it
                     continue
 
             elif key in self.fuels:
@@ -135,40 +137,40 @@ class FuelTypeDefiner:
                 continue
 
             for f in fuel if isinstance(fuel, tuple) else (fuel,):
-                rows.append((ege_id, f.type, f.subtype))
+                rows.append((*keys, f.type, f.subtype))
 
         if unknown:
             listed = sorted(unknown, key=str)
             raise DataStructureError(f"Fuels without a STAC energy:fuel_type: {listed}")
 
-        return self._combine(pd.DataFrame(rows, columns=cols))
+        return self._combine(pd.DataFrame(rows, columns=cols), by=by)
 
     # ------------------------------------------------------------------
     # HELPERS
     # ------------------------------------------------------------------
     @staticmethod
-    def _combine(fuels: pd.DataFrame) -> pd.DataFrame:
+    def _combine(fuels: pd.DataFrame, by: tuple[str, ...] = ("id",)) -> pd.DataFrame:
         """Combine each EGE's STAC fuels into its fuel fields.
 
         Args:
-            fuels (pd.DataFrame): One row per EGE and STAC fuel, with "id", "fuel_type"
-                and "fuel_subtype" columns.
+            fuels (pd.DataFrame): One row per EGE and STAC fuel, with the `by` columns,
+                "fuel_type" and "fuel_subtype".
+            by (tuple[str, ...], optional): The columns to combine per (s. `map`).
+                Defaults to ("id",).
 
         Returns:
-            pd.DataFrame: The dataframe indexed by EGE ID with "fuel_type", "fuel_subtype"
-                (all its fuels' subtypes, also a hybrid's) and "hybrid_fuel_types" (s. `map`).
+            pd.DataFrame: The dataframe indexed by the `by` columns with "fuel_type",
+                "fuel_subtype" (all its fuels' subtypes, also a hybrid's) and
+                "hybrid_fuel_types" (s. `map`).
         """
-        rows: dict[str, tuple[str, list[str] | None, list[str] | None]] = {}
-        for ege_id, group in fuels.groupby("id"):
+        rows: list[tuple] = []
+        for keys, group in fuels.groupby(list(by)):
             types = sorted(set(group["fuel_type"]))
             subtypes = sorted(set(group["fuel_subtype"].dropna())) or None
             if len(types) == 1:
-                rows[ege_id] = (types[0], subtypes, None)
+                rows.append((*keys, types[0], subtypes, None))
             else:
-                rows[ege_id] = ("hybrid", subtypes, types)
+                rows.append((*keys, "hybrid", subtypes, types))
 
-        return pd.DataFrame.from_dict(
-            rows,
-            orient="index",
-            columns=["fuel_type", "fuel_subtype", "hybrid_fuel_types"],
-        )
+        columns = [*by, "fuel_type", "fuel_subtype", "hybrid_fuel_types"]
+        return pd.DataFrame(rows, columns=columns).set_index(list(by))

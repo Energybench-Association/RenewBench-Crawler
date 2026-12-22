@@ -291,7 +291,7 @@ class AesoProcessor(EnergyProcessor):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Give each EGE's AESO-specific STAC fields (the rest: s. `EnergyProcessor`).
+        """Give each EGE variant's AESO-specific STAC fields (the rest: s. `EnergyProcessor`).
 
         - "entity_name": orig. "Asset Name" without its code ("Asset Short Name") prefix
         - "operator": pool participant from the location data (s. `AesoLocator`)
@@ -307,8 +307,9 @@ class AesoProcessor(EnergyProcessor):
             "facility" in all other cases (s. STAC_DEFAULTS)
         - "facility_name": based on orig. "Asset Name"
         - "measurement_type": default (s. STAC_DEFAULTS)
-        Name, fuels and capacity are the latest the generation data reports, operator
-        and sites are today's in the location data. AESO provides no status.
+        Name, fuels and capacity are each variant's at its file's start, operator and
+        sites are today's in the location data (the same for all variants). AESO provides
+        no status.
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returned them,
@@ -318,59 +319,66 @@ class AesoProcessor(EnergyProcessor):
             totals (pd.Series): Each EGE's total generation, by its ID.
 
         Returns:
-            pd.DataFrame: The fields above, indexed by EGE ID.
+            pd.DataFrame: The fields above, indexed by "id" and "since".
         """
-        # Trim dataframe down to the one row per EGE, keeping the newest
-        latest = df_ege_sysop.drop_duplicates(subset="id", keep="last")
+        # Trim dataframe down to one row per EGE variant (its file's first)
+        df_ege_variants = df_ege_sysop.drop_duplicates(subset=["id", "since"])
+        df_ege_variants = df_ege_variants.set_index(["id", "since"])
+        ids = df_ege_variants.index.get_level_values("id")
         codes = df_ege_locators.set_index("id")[SYSOP_CODE_COL]
-        fields = pd.DataFrame(index=pd.Index(df_ege_locators["id"], name="id"))
+        df_stac_fields = pd.DataFrame(index=df_ege_variants.index)
 
-        # --- ADD ENERGY FIELD(S): entity_name
-        latest_by_id = latest.set_index("id").reindex(fields.index)  # if empty=no value
-        fields["entity_name"] = self._strip_codes(
-            latest_by_id[self.name_col], codes
-        ).fillna(
-            df_ege_locators.set_index("id")["entity_name"]  # EGEs without values
+        # --- ADD ENERGY FIELD(S): entity_name, fuel_type, fuel_subtype, hybrid_fuel_types
+        df_stac_fields["entity_name"] = self._strip_codes(
+            df_ege_variants[self.name_col], codes.reindex(ids)
         )
-        fields = fields.join(self.fuel_def.map(df=latest))
+        df_stac_fields = df_stac_fields.join(
+            self.fuel_def.map(df=df_ege_variants.reset_index(), by=("id", "since"))
+        )
 
         # --- ADD ENERGY FIELD(S): generation_capacity, storage_power
-        is_storage = fields["fuel_type"] == "storage"
-        capacity = pd.to_numeric(latest_by_id["generation_capacity"], errors="coerce")
-        fields["generation_capacity"] = capacity.where(~is_storage)
-        fields["storage_power"] = capacity.where(is_storage)
+        is_storage = df_stac_fields["fuel_type"] == "storage"
+        capacity = pd.to_numeric(
+            df_ege_variants["generation_capacity"], errors="coerce"
+        )
+        df_stac_fields["generation_capacity"] = capacity.where(~is_storage)
+        df_stac_fields["storage_power"] = capacity.where(is_storage)
 
         # --- ADD ENERGY FIELD(S): operator, entity_type="portfolio", geometry (official)
         # from the 'official.*' columns of `_get_own_coordinates` (a sibling's = its donor's)
         locations = df_ege_locators.set_index("id")
         locations = locations.where(locations["sibling_of"].isna())
-        fields["operator"] = locations[f"{OFFICIAL_LOCATOR}.operator"]
-        fields["geometry"] = locations[f"{OFFICIAL_LOCATOR}.geometry"]  # several sites
-        several = fields["geometry"].notna()
-        fields["entity_type"] = pd.Series("portfolio", index=fields.index).where(
-            several
+        several = locations[f"{OFFICIAL_LOCATOR}.geometry"].notna()  # by EGE ID
+        df_stac_fields["operator"] = (
+            locations[f"{OFFICIAL_LOCATOR}.operator"].reindex(ids).to_numpy()
+        )
+        df_stac_fields["geometry"] = (
+            locations[f"{OFFICIAL_LOCATOR}.geometry"].reindex(ids).to_numpy()
+        )
+        df_stac_fields["entity_type"] = (
+            df_stac_fields["geometry"].notna().map({True: "portfolio"})
         )
 
         # --- ADD ENERGY FIELD(S): entity_type="group", facility_name (parts of one)
-        candidates = df_ege_locators.set_index("id")[["lat", "lon"]].assign(
-            entity_name=fields["entity_name"], code=None
-        )
+        # by each EGE's latest name
+        names = df_stac_fields["entity_name"].groupby(level="id").last()
+        candidates = locations[["lat", "lon"]].assign(entity_name=names, code=None)
         groups = self.entity_def.find_groups(
             df_ege=candidates[~several].reset_index(),
             active_periods=active_periods,
             totals=totals,
         )
-        ids = fields.index.to_series()
-        fields["entity_type"] = ids.map(groups["entity_type"]).fillna(
-            fields["entity_type"]
+        id_of = pd.Series(ids, index=df_stac_fields.index)
+        df_stac_fields["entity_type"] = id_of.map(groups["entity_type"]).fillna(
+            df_stac_fields["entity_type"]
         )
-        fields["facility_name"] = ids.map(groups["facility_name"])
+        df_stac_fields["facility_name"] = id_of.map(groups["facility_name"])
         if len(groups):
             logger.info(
                 f"{len(groups)} EGEs are parts of {groups['facility_name'].nunique()} "
                 f"facilities: {sorted(groups['facility_name'].unique())}"
             )
-        return fields
+        return df_stac_fields
 
     # ------------------------------------------------------------------
     # SECONDARY HELPERS

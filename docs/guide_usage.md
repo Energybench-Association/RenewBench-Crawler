@@ -71,9 +71,10 @@ performs the following steps:
    raw directory, e.g. `1h` or `15min`) gets its own repository,
    `energy/<source>/<resolution>/repository`, with the resolution as an ISO 8601 duration
    (e.g. `PT1H`, `PT15M`) and a time axis at that step.
-4. **STAC Catalog**: describes the release as a STAC Collection with one Item per EGE,
-   defining the source's fuel types and statuses as per the
-   [energy extension](https://github.com/EnergyBench-Association/stac-extension-energy),
+4. **STAC Catalog**: describes the release as a STAC Collection with one Item per EGE
+   variant (a new variant is created at every name, fuel or status change; variants are
+   linked via `prev`/`next`). Defines the EGE's fuel types, statuses and other metadata
+   in line with the [energy extension](https://github.com/EnergyBench-Association/stac-extension-energy),
    then validates and publishes the records (via the route set in the publishing config).
 
 Processing stops on any inconsistency instead of skipping data, e.g. a time step that

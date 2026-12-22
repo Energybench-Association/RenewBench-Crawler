@@ -2,8 +2,8 @@
 
 Describe a release as STAC records: a Collection's dataset-level fields, which any kind of
 data has (s. `build_collection_base`), the energy datasets' Collection with one Item per
-energy generating entity (EGE, s. `EnergyStacBuilder`), and checking, writing and
-publishing them.
+variant of an energy generating entity (EGE, s. `EnergyStacBuilder`), and checking,
+writing and publishing them.
 """
 
 import json
@@ -261,9 +261,10 @@ def build_collection_base(dataset: DatasetInfo, release: str, cid: str) -> JSON:
 class EnergyStacBuilder:
     """Builds the STAC records of one release of an energy dataset, in one resolution.
 
-    One Item per EGE with the energy extension's fields, and one Collection summarizing
-    them and describing the release's Icechunk repository ('values[entity_id, time]' in
-    MW). The Collection's dataset-level fields come from `build_collection_base`.
+    One Item per EGE variant with the energy extension's fields, and one Collection
+    summarizing them and describing the release's Icechunk repository
+    ('values[entity_id, time]' in MW). The Collection's dataset-level fields come from
+    `build_collection_base`.
 
     Attributes:
         dataset (DatasetInfo): The dataset, its texts filled in for the resolution.
@@ -299,20 +300,27 @@ class EnergyStacBuilder:
         self.tres_iso = tres_iso
         self.cid = _collection_id(dataset.sysop, tres_iso, release)
 
-    def build_items(self, df_stac: pd.DataFrame, spans: pd.DataFrame) -> list[JSON]:
-        """Build one Item per EGE that has any value in the release.
+    def build_items(
+        self, df_stac: pd.DataFrame, spans: pd.DataFrame, tz: str
+    ) -> list[JSON]:
+        """Build one Item per EGE variant that has time in the EGE's span.
 
-        An EGE without a single value has no time span to describe, so it gets no Item;
-        it is logged by ID.
+        An EGE's variants split its span at each later variant's "since". Its first Item
+        keeps the EGE's ID, later ones add their local start date, e.g.
+        'cen-133__2007-12-31'. They link to each other (prev/next) and share the EGE's data
+        (`icechunk:entity_id`), whose whole span their asset gives. An EGE without a single
+        value has no time span to describe, so it gets no Item; it is logged by ID.
 
         Args:
-            df_stac (pd.DataFrame): One row per EGE: "id", "geometry" (GeoJSON) and the
-                energy fields (s. ENERGY_FIELDS) it has; empty values are left out.
+            df_stac (pd.DataFrame): One row per EGE variant: "id", "since" (UTC), "geometry"
+                (GeoJSON) and the energy fields (s. ENERGY_FIELDS) it has; empty values are
+                left out.
             spans (pd.DataFrame): Each EGE's "start" and "end" (UTC), indexed by its ID.
+            tz (str): The operator's IANA time zone, for the Item IDs' dates.
 
         Returns:
-            list[JSON]: The Items, in the order of `df_stac`, linked as files of a static
-                catalog (s. `write_stac`).
+            list[JSON]: The Items, by EGE and start, linked as files of a static catalog
+                (s. `write_stac`).
 
         Raises:
             ValueError: If an EGE has no geometry.
@@ -321,13 +329,28 @@ class EnergyStacBuilder:
         if (empty := df["start"].isna()).any():
             logger.warning(
                 f"{int(empty.sum())} EGEs have no value at all, so no Item: "
-                f"{df.loc[empty, 'id'].tolist()[:10]}"
+                f"{df.loc[empty, 'id'].unique().tolist()[:10]}"
             )
             df = df[~empty]
         if (no_geom := df["geometry"].isna()).any():
             raise ValueError(
-                f"EGEs without geometry: {df.loc[no_geom, 'id'].tolist()[:5]}"
+                f"EGEs without geometry: {df.loc[no_geom, 'id'].unique().tolist()[:5]}"
             )
+
+        # each variant's span: from its "since" (at least the EGE's start) to the next's
+        df = df.sort_values(["id", "since"], kind="stable")
+        following = df.groupby("id")["since"].shift(-1)
+        df["item_start"] = df["since"].where(df["since"] > df["start"], df["start"])
+        df["item_end"] = following.where(following < df["end"], df["end"])
+        df = df[df["item_start"] < df["item_end"]]
+
+        # IDs: the EGE's for its first Item, with the local start date for later ones
+        suffix = df["item_start"].dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
+        first = ~df["id"].duplicated()
+        df["item_id"] = df["id"].where(first, df["id"] + "__" + suffix)
+        by_ege = df.groupby("id")["item_id"]
+        df["prev"] = by_ege.shift(1)
+        df["next"] = by_ege.shift(-1)
 
         created = _utc_to_iso(pd.Timestamp.now(tz="UTC"))
         return [self._build_item(row, created) for _, row in df.iterrows()]
@@ -425,7 +448,8 @@ class EnergyStacBuilder:
             "cube:dimensions": {
                 "entity_id": {
                     "type": "entity",
-                    "description": "Energy generating entity: its STAC Item's ID.",
+                    "description": "Energy generating entity: its STAC Items' "
+                    "icechunk:entity_id (its first Item's ID).",
                     "values": entities,
                 },
                 "time": {
@@ -480,20 +504,26 @@ class EnergyStacBuilder:
         }
 
     def _build_item(self, row: pd.Series, created: str) -> JSON:
-        """Build one EGE's Item.
+        """Build one EGE variant's Item.
+
+        EGEs can change over time (e.g. new name/fuel/...) so each variant needs its own Item.
 
         Args:
-            row (pd.Series): The EGE's STAC data, with its "start" and "end".
+            row (pd.Series): The EGE variant's STAC data, with its "item_id", "item_start" and
+                "item_end", its EGE's "start" and "end", and its "prev" and "next" Item IDs.
             created (str): When the Item was created (ISO 8601, UTC).
 
         Returns:
             JSON: The Item.
         """
+        step = pd.Timedelta(self.tres_iso)
         geometry = row["geometry"]
+
+        # "properties" definition = specific STAC Item = one EGE variant
         props: JSON = {
             "datetime": None,
-            "start_datetime": _utc_to_iso(row["start"]),
-            "end_datetime": _utc_to_iso(row["end"]),
+            "start_datetime": _utc_to_iso(row["item_start"]),
+            "end_datetime": _utc_to_iso(row["item_end"]),
             "created": created,
             "title": row["entity_name"],
             "version": self.release,
@@ -502,8 +532,8 @@ class EnergyStacBuilder:
                     "type": "temporal",
                     "description": "Start of the time step (UTC).",
                     "extent": [
-                        _utc_to_iso(row["start"]),
-                        _utc_to_iso(row["end"] - pd.Timedelta(self.tres_iso)),
+                        _utc_to_iso(row["item_start"]),
+                        _utc_to_iso(row["item_end"] - step),
                     ],
                     "step": self.tres_iso,
                 }
@@ -530,18 +560,37 @@ class EnergyStacBuilder:
 
             props[f"energy:{name}"] = value
 
+        # "asset" definition = full EGE = all its STAC Item variants
         data: JSON = {
             **_icechunk_repo_as_asset(self.storage, self.release, self.snapshot),
-            "description": f"{self.dataset.values} of this entity: 'values' at entity_id "
-            f"'{row['id']}', time in UTC.",
+            "description": f"{self.dataset.values} of this entity (all its Items): "
+            f"'values' at entity_id '{row['id']}', time in UTC.",
+            "start_datetime": _utc_to_iso(row["start"]),
+            "end_datetime": _utc_to_iso(row["end"]),
+            "cube:dimensions": {  # the entity's whole slice (all its Items)
+                "time": {
+                    "type": "temporal",
+                    "description": "Start of the time step (UTC).",
+                    "extent": [
+                        _utc_to_iso(row["start"]),
+                        _utc_to_iso(row["end"] - step),
+                    ],
+                    "step": self.tres_iso,
+                }
+            },
             "icechunk:entity_id": row["id"],
         }
         collection = {"href": "../collection.json", "type": "application/json"}
+        variants = [
+            {"rel": rel, "href": f"./{row[rel]}.json", "type": "application/geo+json"}
+            for rel in ("prev", "next")
+            if isinstance(row[rel], str)
+        ]
         return {
             "type": "Feature",
             "stac_version": STAC_VERSION,
             "stac_extensions": [VERSION_EXT, ENERGY_EXT, DATACUBE_EXT],
-            "id": row["id"],
+            "id": row["item_id"],
             "collection": self.cid,
             "geometry": geometry,
             "bbox": list(shape(geometry).bounds),
@@ -551,6 +600,7 @@ class EnergyStacBuilder:
                 {"rel": "collection", **collection},
                 {"rel": "parent", **collection},
                 {"rel": "root", **collection},
+                *variants,
             ],
         }
 

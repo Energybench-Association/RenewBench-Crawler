@@ -41,6 +41,7 @@ STORAGE = StorageInfo(
     url_public="https://data.example.org",
 )
 POINT = {"type": "Point", "coordinates": [-70.0, -33.0]}
+TZ = "America/Santiago"  # UTC-3 in January
 
 
 def _rows(**overrides: list) -> pd.DataFrame:
@@ -54,6 +55,7 @@ def _rows(**overrides: list) -> pd.DataFrame:
     """
     rows = {
         "id": ["op_a", "op_b"],
+        "since": pd.to_datetime(["2024-01-01 03:00"] * 2, utc=True),
         "geometry": [POINT, POINT],
         "entity_name": ["A", "B"],
         "entity_type": ["facility", "facility"],
@@ -85,7 +87,7 @@ def _built(df: pd.DataFrame | None = None) -> tuple[dict, list[dict]]:
         tuple[dict, list[dict]]: The Collection and the Items.
     """
     builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
-    items = builder.build_items(_rows() if df is None else df, SPANS)
+    items = builder.build_items(_rows() if df is None else df, SPANS, tz=TZ)
     coll = builder.build_collection(items, entities=ENTITIES, times=TIMES)
     return coll, items
 
@@ -123,8 +125,11 @@ def test_items_carry_the_energy_fields_and_data_asset() -> None:
         "icechunk:repository": "energy/op/PT1H/repository",
         "icechunk:tag": "v0.1.0",
         "icechunk:snapshot": "SNAP",
-        "description": "Hourly gross generation (MW) of this entity: 'values' at "
-        "entity_id 'op_a', time in UTC.",
+        "description": "Hourly gross generation (MW) of this entity (all its Items): "
+        "'values' at entity_id 'op_a', time in UTC.",
+        "start_datetime": "2024-01-01T03:00:00Z",
+        "end_datetime": "2024-02-01T03:00:00Z",
+        "cube:dimensions": a["properties"]["cube:dimensions"],  # one Item: the same
         "icechunk:entity_id": "op_a",
     }
     assert {link["rel"] for link in a["links"]} == {"collection", "parent", "root"}
@@ -334,8 +339,37 @@ def test_ege_without_values_gets_no_item() -> None:
     """Happy path: an EGE with no value at all has no span, so no Item."""
     df = _rows(id=["op_a", "op_c"])
     builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
-    items = builder.build_items(df, SPANS)
+    items = builder.build_items(df, SPANS, tz=TZ)
     assert [it["id"] for it in items] == ["op_a"]
+
+
+def test_variants_split_an_eges_span() -> None:
+    """Happy path: an EGE's variants get one Item each, linked, over one data slice.
+
+    The first keeps the EGE's ID and starts at its first value, a later one adds its local
+    start date. One starting after the EGE's last value gets no Item.
+    """
+    since, item_id = "2024-01-10 03:00", "op_a__2024-01-10"  # local midnight
+    df = pd.concat([_rows().iloc[[0]]] * 3, ignore_index=True).assign(
+        since=pd.to_datetime(["2023-12-01 03:00", since, "2024-03-01 03:00"], utc=True),
+        entity_name=["A", "A II", "A III"],
+    )
+    builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
+
+    first, later = builder.build_items(df, SPANS, tz=TZ)
+
+    assert [first["id"], later["id"]] == ["op_a", item_id]
+    start = stac._utc_to_iso(pd.Timestamp(since, tz="UTC"))
+    assert first["properties"]["start_datetime"] == "2024-01-01T03:00:00Z"
+    assert first["properties"]["end_datetime"] == start
+    assert later["properties"]["start_datetime"] == start
+    assert later["properties"]["end_datetime"] == "2024-02-01T03:00:00Z"
+    assert later["properties"]["cube:dimensions"]["time"]["extent"][0] == start
+    assert first["assets"]["data"] == later["assets"]["data"]  # the EGE's whole slice
+    assert first["assets"]["data"]["end_datetime"] == "2024-02-01T03:00:00Z"
+    links = [{lk["rel"]: lk["href"] for lk in it["links"]} for it in (first, later)]
+    assert (links[0]["next"], links[1]["prev"]) == (f"./{item_id}.json", "./op_a.json")
+    assert "prev" not in links[0] and "next" not in links[1]
 
 
 def test_ege_without_geometry_raises() -> None:

@@ -146,20 +146,6 @@ FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuel]] = {
     },
 }
 
-# ======= STATUSES =======
-# Map: CEN's status → STAC status
-STATUSES_TO_STAC = {
-    # square bracket term in CEN's 'central' (name) = the true status, before 'estado'
-    "NO_MOSTRAR": "decommissioned",
-    "EN_REVISION": "under_construction",
-    # the 'estado' (status) of CEN's location data
-    "Operativa": "active",
-    "Operativa – Autodespacho DS88": "active",  # self-dispatched small plant (DS 88)
-    "En Pruebas": "active",  # generating, in commissioning tests
-    "En Construcción": "under_construction",
-    "Fuera de Servicio": "inactive",  # out of service (the location data has no "retired")
-}
-
 # ===========================================================================
 # SOURCES FOR DEFINITIONS
 # ===========================================================================

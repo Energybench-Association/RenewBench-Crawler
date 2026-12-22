@@ -13,6 +13,7 @@ from rbc.energy.aeso.processor import AesoProcessor
 from rbc.energy.utils import processing
 from rbc.utils.errors import DataStructureError
 
+T0, T1 = pd.to_datetime(["2020-06-01 06:00", "2020-07-01 06:00"], utc=True)
 LOCATION_DATA = pd.DataFrame(
     {
         "id": ["AFG1", "BOW1", "SD6"],
@@ -161,24 +162,28 @@ def test_own_coordinates_from_the_location_data(proc: AesoProcessor) -> None:
 # Tests: STAC fields
 # ----------------------------------
 def test_stac_fields(proc: AesoProcessor) -> None:
-    """Happy path: latest name and fuels, capacity by type, official operator and sites.
+    """Happy path: per variant: name, fuels and capacity, its official operator and sites.
+
+    A file counts with its first row's values, not a change within it.
 
     Args:
         proc (AesoProcessor): The processor.
     """
-    raw = [  # id, name, capacity, fuel, subfuel
-        ("aeso-afg1", "AFG1 APF Athabasca", 131.0, "OTHER", "Wood/Refuse"),
-        ("aeso-bow1", "BOW1 Bow River Hydro", 320.0, "HYDRO", "HYDRO"),
-        ("aeso-sd5", "SD5 Sundance #5", 353.0, "COAL", "COAL"),
-        ("aeso-sd6", "SD6 Sundance #6", 401.0, "COAL", "COAL"),
-        ("aeso-sd6", "SD6 Sundance #6", 401.0, "DUAL FUEL", "DUAL FUEL"),  # later
-        ("aeso-bat", "BAT Battery", 20.0, "ENERGY STORAGE", "ENERGY STORAGE"),
-        ("aeso-srl1", "SRL1 Swan Hills Geothermal", 21.0, "OTHER", "Composite"),
+    raw = [  # id, since, name, capacity, fuel, subfuel
+        ("aeso-afg1", T0, "AFG1 APF Athabasca", 131.0, "OTHER", "Wood/Refuse"),
+        ("aeso-afg1", T0, "AFG1 Renamed", 140.0, "GAS", "SIMPLE_CYCLE"),  # mid-file
+        ("aeso-bow1", T0, "BOW1 Bow River Hydro", 320.0, "HYDRO", "HYDRO"),
+        ("aeso-sd5", T0, "SD5 Sundance #5", 353.0, "COAL", "COAL"),
+        ("aeso-sd6", T0, "SD6 Sundance #6", 401.0, "COAL", "COAL"),
+        ("aeso-sd6", T1, "SD6 Sundance #6", 401.0, "DUAL FUEL", "DUAL FUEL"),  # later
+        ("aeso-bat", T0, "BAT Battery", 20.0, "ENERGY STORAGE", "ENERGY STORAGE"),
+        ("aeso-srl1", T0, "SRL1 Swan Hills Geothermal", 21.0, "OTHER", "Composite"),
     ]
     df_ege_sysop = pd.DataFrame(
         raw,
         columns=[
             "id",
+            "since",
             "Asset Name",
             "generation_capacity",
             "fuel_type",
@@ -206,13 +211,17 @@ def test_stac_fields(proc: AesoProcessor) -> None:
     totals = pd.Series(1.0, index=ids)
 
     out = proc._get_stac_fields(df_ege_locators, df_ege_sysop, active_periods, totals)
+    later = out.loc[("aeso-sd6", T1)]
+    out = out.xs(T0, level="since")  # each EGE's first variant
 
     assert out.loc["aeso-afg1", "entity_name"] == "APF Athabasca"
     assert out.loc["aeso-afg1", "operator"] == "Alberta Pacific"
     assert pd.isna(out.loc["aeso-sd5", "operator"])  # not in today's location data
     assert pd.isna(out.loc["aeso-bat", "operator"])  # a sibling's is its donor's
     assert out.loc["aeso-afg1", "fuel_type"] == "biomass"
-    assert out.loc["aeso-sd6", "hybrid_fuel_types"] == ["coal", "gas"]  # latest
+    assert out.loc["aeso-sd6", "fuel_type"] == "coal"
+    assert later["hybrid_fuel_types"] == ["coal", "gas"]  # a variant of its own
+    assert (later["entity_type"], later["operator"]) == ("group", "TransAlta")
     assert out.loc["aeso-srl1", "hybrid_fuel_types"] == ["gas", "geothermal"]
     assert pd.isna(out.loc["aeso-bat", "generation_capacity"])
     assert out.loc["aeso-bat", "storage_power"] == 20.0

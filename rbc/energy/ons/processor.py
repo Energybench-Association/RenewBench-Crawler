@@ -248,9 +248,9 @@ class OnsProcessor(EnergyProcessor):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Give each EGE's ONS-specific STAC fields (the rest: s. `EnergyProcessor`).
+        """Give each EGE variant's ONS-specific STAC fields (the rest: s. `EnergyProcessor`).
 
-        - "entity_name": orig. "nom_estado"
+        - "entity_name": orig. "nom_usina" (s. `EnergyProcessor._prepare_for_stac`)
         - "fuel_type"(s): orig. "nom_tipousina" and
           "nom_tipocombustivel" mapped to STAC's vocabulary (s. FUELS_TO_STAC)
         - "entity_type": based on orig. "cod_modalidadeoperacao" (s. ENTITY_TYPES_TO_STAC)
@@ -258,11 +258,12 @@ class OnsProcessor(EnergyProcessor):
             "group" for a single plant that is part of a facility
             (s. `EntityTypeDefiner.find_groups`, by CEG or by name and location),
             "facility" in all other cases (s. STAC_DEFAULTS)
-        - "facility_name": based on orig. "nom_estado"
+        - "facility_name": based on orig. "nom_usina"
         - "measurement_type": based on orig. "cod_modalidadeoperacao" (s. MEASUREMENT_TYPES
             _TO_STAC), e.g. "forecast_output" for Tipo III plants and their groups
         - "ceg": ANEEL's code where ONS gives a valid one (for `_get_own_ids`)
-        ONS provides no operator, capacity or status, so these stay empty.
+        ONS provides no operator, capacity or status, so these stay empty. Entity type and
+        facility come from each EGE's latest variant (ONS never changes an EGE's mode).
 
         A CEG can be shared by several EGEs (e.g. Itaipu's 50 Hz and 60 Hz sides).
 
@@ -274,32 +275,35 @@ class OnsProcessor(EnergyProcessor):
             totals (pd.Series): Each EGE's total generation, by its ID.
 
         Returns:
-            pd.DataFrame: The fields above, indexed by EGE ID.
+            pd.DataFrame: The fields above, indexed by "id" and "since".
         """
-        # Trim dataframe down to the one row per EGE, keeping the newest
-        df_ege_sysop = df_ege_sysop.drop_duplicates(subset="id", keep="last")
-        fields_sysop = df_ege_sysop.set_index("id")[[CEG_COL, MODE_COL]]
+        # Trim dataframe down to one row per EGE variant (its file's first)
+        df_ege_variants = df_ege_sysop.drop_duplicates(subset=["id", "since"])
+        df_stac_fields = df_ege_variants.set_index(["id", "since"])[[CEG_COL, MODE_COL]]
+        ids = df_stac_fields.index.get_level_values("id")
 
         # --- ADD ENERGY FIELD(S): fuel_type, fuel_subtype, hybrid_fuel_types
-        fields_sysop = fields_sysop.join(self.fuel_def.map(df=df_ege_sysop))
-
-        # --- ADD ENERGY FIELD(S): measurement_type
-        fields_sysop["measurement_type"] = self.measurement_def.map(
-            values=fields_sysop[MODE_COL]
+        df_stac_fields = df_stac_fields.join(
+            self.fuel_def.map(df=df_ege_variants, by=("id", "since"))
         )
 
-        # Combine relevant content from both df_ege_* dfs into one "fields" df
-        ceg = fields_sysop[CEG_COL].astype("string")
-        fields_sysop[CEG_COL] = ceg.where(ceg.str.fullmatch(CEG_PATTERN, na=False))
-        df_ege = df_ege_locators.set_index("id").join(fields_sysop[[CEG_COL, MODE_COL]])
-        fields = fields_sysop.reindex(df_ege.index)  # also EGEs without values
+        # --- ADD ENERGY FIELD(S): measurement_type
+        df_stac_fields["measurement_type"] = self.measurement_def.map(
+            values=df_stac_fields[MODE_COL]
+        )
+
+        # Combine relevant content from both df_ege_* dfs into one "df_ege" (per EGE)
+        ceg = df_stac_fields[CEG_COL].astype("string")
+        df_stac_fields[CEG_COL] = ceg.where(ceg.str.fullmatch(CEG_PATTERN, na=False))
+        newest = df_stac_fields[[CEG_COL, MODE_COL]].groupby(level="id").tail(1)
+        df_ege = df_ege_locators.set_index("id").join(newest.droplevel("since"))
 
         # --- ADD ENERGY FIELD(S): entity_type, facility_name (where entity_type="group")
         # For logic: see data_sources.md & ons/mappings.py
         by_mode = self.entity_def.map(df_ege[MODE_COL])
         by_mode = by_mode.fillna(self.STAC_DEFAULTS["entity_type"])  # EGEs w/o values
         located_aggregate_mask = (by_mode == "aggregate") & df_ege["lat"].notna()
-        fields["entity_type"] = by_mode.mask(located_aggregate_mask, "facility")
+        entity_type = by_mode.mask(located_aggregate_mask, "facility")
 
         # find "facilities" that are actually "group" (part of same fac) & the facility_name
         facilities = df_ege[by_mode == "facility"].reset_index()
@@ -309,18 +313,18 @@ class OnsProcessor(EnergyProcessor):
             active_periods=active_periods,
             totals=totals,
         )
-        ids = fields.index.to_series()
-        fields["entity_type"] = ids.map(groups["entity_type"]).fillna(
-            fields["entity_type"]
+        id_of = pd.Series(ids, index=df_stac_fields.index)
+        df_stac_fields["entity_type"] = id_of.map(groups["entity_type"]).fillna(
+            id_of.map(entity_type)
         )
-        fields["facility_name"] = ids.map(groups["facility_name"])
+        df_stac_fields["facility_name"] = id_of.map(groups["facility_name"])
         if len(groups):
             logger.info(
                 f"{len(groups)} EGEs are parts of {groups['facility_name'].nunique()} "
                 f"facilities: {sorted(groups['facility_name'].unique())}"
             )
 
-        return fields
+        return df_stac_fields
 
     def _get_own_ids(self, df_ege_locators: pd.DataFrame) -> dict[str, pd.Series]:
         """Give each EGE's ONS ID and, where valid, ANEEL's CEG (energy:entity_ids).

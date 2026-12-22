@@ -28,6 +28,7 @@ from rbc.utils.errors import DataStructureError, MissingDataError
 NAME_COL = OPERATOR_INFO["name_col"]
 CODE_COL = OPERATOR_INFO["code_col"]
 RELEASE = "v0.1.0"
+T0, T1 = pd.to_datetime(["2024-01-01 03:00", "2024-01-02 03:00"], utc=True)
 PUBLISH_CFG = PublishConfig(
     route="s3",
     url_public="https://data.example.org",
@@ -226,7 +227,7 @@ def _write_raw(raw_dir: Path) -> None:
     - TER ALPHA (ID 1): two configurations producing at once, one row repeated exactly,
       another repeated with the plant details of a later download
     - BESS BETA (no ID): a battery, discharging and charging, both reported positive
-    - PE GAMMA (ID 4): one configuration, a status marker in its name, its capacity
+    - PE GAMMA (ID 4): one configuration, a square bracket term in its name, its capacity
       raised on the second day
 
     Args:
@@ -423,40 +424,39 @@ def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -
 # ----------------------------------
 # Tests: STAC fields
 # ----------------------------------
-def test_stac_fields_take_no_status_from_a_sibling(cen: CenProcessor) -> None:
-    """Edge case: a sibling's official columns are its donor's, so its status isn't used.
+def test_stac_fields_per_variant(cen: CenProcessor) -> None:
+    """Happy path: a configuration added in the second file only changes that variant's fuel.
+
+    No status is given: neither the name's square bracket term nor the location data's
+    "estado" is interpreted.
 
     Args:
         cen (CenProcessor): The processor.
     """
-    df_ege_locators = pd.DataFrame(
-        {
-            "id": ["cen-1", "cen-bess-alpha"],
-            SYSOP_NAME_COL: ["TER ALPHA", "BESS ALPHA"],
-            "official.status": ["Operativa", "Operativa"],  # the sibling's: its donor's
-            "sibling_of": [None, "TER ALPHA"],
-        }
-    )
     df_ege_sysop = pd.DataFrame(
         {
-            "id": ["cen-1", "cen-bess-alpha"],
-            CONFIG_COL: [10, 20],
-            "operator": ["GEN SA", None],
-            "generation_capacity": [50.0, 10.0],
-            "fuel_type": ["Térmica", "BESS"],
-            "fuel_subtype": ["Diésel", "Inyección"],
+            "id": "cen-1",
+            "since": [T0, T1, T1],
+            NAME_COL: ["TER A", "TER A [NO_MOSTRAR]", "TER A [NO_MOSTRAR]"],
+            CONFIG_COL: [10, 10, 11],
+            "operator": "GEN SA",
+            "generation_capacity": 30.0,
+            "fuel_type": "Térmica",
+            "fuel_subtype": ["Diésel", "Diésel", "Gas Natural"],
         }
     )
 
     out = cen._get_stac_fields(
-        df_ege_locators,
+        pd.DataFrame({"id": ["cen-1"], SYSOP_NAME_COL: ["TER A"]}),
         df_ege_sysop,
         active_periods=pd.Series(dtype=object),
         totals=pd.Series(dtype=float),
     )
 
-    assert out.loc["cen-1", "status"] == "active"
-    assert pd.isna(out.loc["cen-bess-alpha", "status"])
+    fuels = {("cen-1", T0): "oil", ("cen-1", T1): "hybrid"}
+    assert out["fuel_type"].to_dict() == fuels
+    assert set(out["entity_name"]) == {"TER A"}
+    assert "status" not in out
 
 
 # ----------------------------------
@@ -548,8 +548,8 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
 
     - capacity: unknown for a plant with several generating configurations, a battery's
       one generating configuration's as storage power, and the latest a plant reported
-    - status: a marker in the name overrides the location data's, and is dropped from the
-      name; both mapped to STAC's vocabulary
+    - name: without its square bracket term
+    - status: none, as CEN's generation data has no column for it
     - fuel: mapped to STAC's vocabulary, several fuels making a hybrid
     - operator: CEN gives batteries none
     - entity IDs: CEN's own, where CEN gives one
@@ -565,9 +565,8 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
     assert "energy:generation_capacity" not in beta
     assert gamma["energy:generation_capacity"] == 32.0
 
-    assert alpha["energy:status"] == "active"  # the location data's "Operativa"
-    assert gamma["energy:status"] == "decommissioned"  # "[NO_MOSTRAR]" overrides it
     assert gamma["energy:entity_name"] == "PE GAMMA"
+    assert all("energy:status" not in p for p in (alpha, gamma, beta))
 
     assert alpha["energy:fuel_type"] == "hybrid"
     assert alpha["energy:hybrid_fuel_types"] == ["gas", "oil"]
@@ -1125,7 +1124,7 @@ def test_stac_fuels_ignore_case_and_accents(cen: CenProcessor) -> None:
 
 
 def test_unmapped_vocabulary_raises(cen: CenProcessor) -> None:
-    """Failure path: a type or status without a mapping stops processing, all listed.
+    """Failure path: a fuel without a mapping stops processing.
 
     Args:
         cen (CenProcessor): The processor.
@@ -1145,32 +1144,3 @@ def test_unmapped_vocabulary_raises(cen: CenProcessor) -> None:
     )
     with pytest.raises(DataStructureError, match="cen-999"):
         cen.fuel_def.map(cogen)
-    with pytest.raises(DataStructureError, match="En Limbo"):
-        cen.status_def.map(pd.Series(["Operativa", "En Limbo", None]))
-    with pytest.raises(DataStructureError, match="OCULTO"):
-        cen.status_def.map(pd.Series(["OCULTO", "NO_MOSTRAR"]))
-
-
-@pytest.mark.parametrize(
-    "raw, status",
-    [
-        ("NO_MOSTRAR", "decommissioned"),  # square bracket terms in CEN's name
-        ("No_Mostrar", "decommissioned"),  # spellings compared normalized
-        ("EN_REVISION", "under_construction"),
-        ("En Pruebas", "active"),  # the location data's estados
-        ("Fuera de Servicio", "inactive"),
-        (None, None),
-    ],
-)
-def test_stac_status(cen: CenProcessor, raw: str | None, status: str | None) -> None:
-    """Happy path: a name's square bracket term or the location data's estado maps to STAC's.
-
-    Which of the two decides: s. `test_item_values`.
-
-    Args:
-        cen (CenProcessor): The processor.
-        raw (str | None): A square bracket term or the location data's status.
-        status (str | None): The expected STAC status.
-    """
-    out = cen.status_def.map(pd.Series([raw]))
-    assert out.tolist() == [status] if status else out.isna().all()

@@ -7,10 +7,7 @@ from loguru import logger
 from rapidfuzz import fuzz
 
 from rbc.config.schema import PublishConfig
-from rbc.coordinates.mappings import (
-    OFFICIAL_LOCATOR,
-    SYSOP_NAME_COL,
-)
+from rbc.coordinates.mappings import OFFICIAL_LOCATOR
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
 from rbc.energy.cen.locator import CenLocator
 from rbc.energy.cen.mappings import (
@@ -19,11 +16,9 @@ from rbc.energy.cen.mappings import (
     FUELS_TO_STAC,
     HOUR_COL,
     OPERATOR_INFO,
-    STATUSES_TO_STAC,
 )
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
-from rbc.energy.utils.stac.status import StatusDefiner
 from rbc.energy.utils.temporal import get_period_bounds, to_utc
 from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
@@ -34,7 +29,6 @@ SOURCE = "cen"
 LOCATION_DATA_COLUMNS = {
     "id_central": "id",
     "central": "name",
-    "estado": "status",
 }
 
 # STAC Collection details for CEN, its license and our processing
@@ -77,8 +71,8 @@ CEN_DATASET = DatasetInfo(
         "- Times: converted from Chile's local time (incl. DST) to UTC, CEN's placeholder "
         "rows for the hour the clocks skipped dropped.\n\n"
         "Processing into STAC metadata:\n"
-        "- Mappings: technologies, status_def and IDs are mapped to the STAC energy "
-        "extension's fields.\n"
+        "- Mappings: technologies and IDs are mapped to the STAC energy extension's "
+        "fields.\n"
         "- Locations: from CEN's plant information API endpoint "
         "(https://portal.api.coordinador.cl/documentacion?service=sipubv2#:~:text=%2Fcentrales,centrales), "
         "else from matching plant names to open plant databases (GEM, osm-powerplants, "
@@ -106,7 +100,6 @@ class CenProcessor(EnergyProcessor):
         df_official (pd.DataFrame): CEN's location data (s. `CenLocator`), its columns
             renamed (s. LOCATION_DATA_COLUMNS).
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
-        status_def (StatusDefiner): Definer for status energy STAC values.
     """
 
     DATASET = CEN_DATASET
@@ -161,7 +154,6 @@ class CenProcessor(EnergyProcessor):
 
         # STAC fields for CEN (s. cen/mappings.py)
         self.fuel_def = FuelTypeDefiner(FUELS_TO_STAC, FUELS_PER_EGE_TO_STAC)
-        self.status_def = StatusDefiner(STATUSES_TO_STAC)
 
     # ------------------------------------------------------------------
     # HOOKS (s. EnergyProcessor)
@@ -170,7 +162,7 @@ class CenProcessor(EnergyProcessor):
         """Add the coordinates from CEN's own location data to the distinct EGE rows.
 
         Coordinate finding includes the following steps (plus logging):
-        - look up each EGE ID in CEN's location data (incl. status for `_get_stac_fields`).
+        - look up each EGE ID in CEN's location data.
         - sanity name check: compare the EGE name in the location data with 'central'.
             Where they differ, the ID link is doubtful, so the EGE is left to the pipeline to
             match by its own name.
@@ -190,10 +182,10 @@ class CenProcessor(EnergyProcessor):
         Returns:
             df_ege_run (pd.DataFrame): The EGE rows, with the 'official.*' columns added.
         """
-        # 1. look up all EGE IDs in CEN's location data (incl. name for 3., status)
+        # 1. look up all EGE IDs in CEN's location data (incl. name for 3.)
         df_ege_run = self._add_official_loc_columns(
             df_ege_run,
-            cols=["name", "lat", "lon", "region", "status"],
+            cols=["name", "lat", "lon", "region"],
         )
         df_ege_run[f"{OFFICIAL_LOCATOR}.match_method"] = (
             df_ege_run[f"{OFFICIAL_LOCATOR}.lat"]
@@ -487,7 +479,7 @@ class CenProcessor(EnergyProcessor):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Give each EGE's CEN-specific STAC fields (the rest: s. `EnergyProcessor`).
+        """Give each EGE variant's CEN-specific STAC fields (the rest: s. `EnergyProcessor`).
 
         - "entity_name": orig. "central", now without its square bracket term
         - "operator": orig. "propietario"
@@ -495,22 +487,20 @@ class CenProcessor(EnergyProcessor):
             vocabulary (s. FUELS_TO_STAC)
         - "generation_capacity": orig. "potencia_maxima"
         - "storage_power": the same, instead, for batteries
-        - "status": the square bracket term in "central", else the location data's "estado",
-          mapped to STAC's vocabulary (s. STATUSES_TO_STAC)
         - "entity_type": default (s. STAC_DEFAULTS)
         - "measurement_type": default (s. STAC_DEFAULTS)
+        CEN's generation data has no status column, so "status" stays empty.
 
         CEN reports a physical EGE ('central'). Sometimes, these are split into different
         operating configurations ('id_opreal') of units subdivided into fuel modes. E.g.
             "TER KELAR" has 15 operating conditions such as
             "KELAR TG1 (GNL)", "KELAR TG1 (Diesel)", "KELAR TG1 + 0.5 TV (Gas Arg)",
             "KELAR TG1 + TG2 + TV (Gas Arg)", ... = 3 units (TG1, TG2, TV) mixed into >4 conf
-        For this reason, the metadata is defined for all provided EGEs as aforementioned.
-        Operator, fuels and capacity are the latest the generation data reports. An EGE
-        with several generating configurations has no row holding its own capacity (each
+        For this reason, the metadata is defined for all of a variant's configurations.
+        Name, operator, fuels and capacity are those at the variant's file's start. An
+        EGE with several generating configurations has no row holding its own capacity (each
         holds one unit and fuel mode's), so its capacity is unknown; a battery's charging
-        configuration doesn't count, as it is the same unit. A square bracket term in CEN's
-        name (e.g. "[NO_MOSTRAR]") is the EGE's true status, else the location data's "estado".
+        configuration doesn't count, as it is the same unit.
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returned them,
@@ -520,51 +510,38 @@ class CenProcessor(EnergyProcessor):
             totals (pd.Series): Each EGE's total generation (unused).
 
         Returns:
-            pd.DataFrame: The fields above, indexed by EGE ID.
+            pd.DataFrame: The fields above, indexed by "id" and "since".
         """
-        # Trim dataframe down to the one row per EGE configuration, keeping the newest
-        latest = df_ege_sysop.drop_duplicates(subset=["id", CONFIG_COL], keep="last")
-        fields_sysop = latest.groupby("id").agg(operator=("operator", "last"))
+        # Trim dataframe down to one row per EGE variant and configuration (its file's first)
+        df_ege_variants = df_ege_sysop.drop_duplicates(
+            subset=["id", "since", CONFIG_COL]
+        )
+        by_variant = df_ege_variants.groupby(["id", "since"])
+
+        df_stac_fields = by_variant.agg(operator=("operator", "last"))
 
         # --- ADD ENERGY FIELD(S): fuel_type, fuel_subtype, hybrid_fuel_types
-        fields_sysop = fields_sysop.join(self.fuel_def.map(df=latest))
+        df_stac_fields = df_stac_fields.join(
+            self.fuel_def.map(df=df_ege_variants, by=("id", "since"))
+        )
 
         # --- ADD ENERGY FIELD(S): generation_capacity, storage_power
         # Handle batteries: charge & discharge through one unit, only discharging ones count!
-        generating = latest[latest["fuel_subtype"] != "Retiro"].groupby("id")
+        generating = df_ege_variants[
+            df_ege_variants["fuel_subtype"] != "Retiro"
+        ].groupby(["id", "since"])
         capacity = (
             generating["generation_capacity"]
             .last()
             .where(generating[CONFIG_COL].nunique() == 1)
         )
-        is_storage = fields_sysop["fuel_type"] == "storage"
-        fields_sysop["generation_capacity"] = capacity.where(
-            ~is_storage.reindex(capacity.index)
-        )
-        fields_sysop["storage_power"] = capacity.where(
-            is_storage.reindex(capacity.index)
-        )
+        is_storage = df_stac_fields["fuel_type"] == "storage"
+        df_stac_fields["generation_capacity"] = capacity.where(~is_storage)
+        df_stac_fields["storage_power"] = capacity.where(is_storage)
 
-        # --- ADD ENERGY FIELD(S): status, entity_name
-        # For status, use the square bracket term in the name, else the location data's column
-        # (from `_get_own_coordinates`; a sibling's is its donor's)
-        names = df_ege_locators[SYSOP_NAME_COL]
-        entity_names = names.map(
+        # --- ADD ENERGY FIELD(S): entity_name
+        names = by_variant[self.name_col].last()
+        df_stac_fields["entity_name"] = names.map(
             lambda n: (strip_square_brackets(n) or n) if isinstance(n, str) else n
         )
-        raw_statuses = names.str.extract(r"\[([^\]]+)\]", expand=False).fillna(
-            df_ege_locators[f"{OFFICIAL_LOCATOR}.status"].where(
-                df_ege_locators["sibling_of"].isna()
-            )
-        )
-        fields = pd.DataFrame(
-            {
-                "entity_name": entity_names.to_numpy(),
-                "status": self.status_def.map(raw_statuses).to_numpy(),
-            },
-            index=pd.Index(df_ege_locators["id"], name="id"),
-        )
-        fields = fields[
-            ~fields.index.duplicated()
-        ]  # an ID listed twice in the location data
-        return fields.join(fields_sysop)
+        return df_stac_fields

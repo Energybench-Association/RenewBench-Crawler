@@ -5,10 +5,12 @@ The energy processors' shared base (s. `EnergyProcessor`) and output layout.
 Every processor writes its operator's data in the same columns, so that the Zarr and STAC
 steps can treat all operators alike:
 - Zarr data: one row per energy generating entity (EGE) and timestamp = time series EG data,
-- STAC data: one row per EGE, its columns named after the STAC energy extension.
+- STAC data: one row per variant of an EGE (one STAC Item each, s. STAC_SPLIT_COLS), its
+  columns named after the STAC energy extension.
 
 Both identify an EGE by its global ID ('id', s. `EnergyProcessor._get_global_ids`), the
-STAC item's ID. A column an operator doesn't provide stays empty, i.e. its value is unknown.
+ID of its first STAC Item. A column an operator doesn't provide stays empty, i.e. its value
+is unknown.
 """
 
 from abc import ABC, abstractmethod
@@ -58,9 +60,10 @@ from rbc.utils.io import load_df_from_file, write_df_to_csv
 # Columns of the Zarr data: one row per EGE and timestamp
 ZARR_COLS = ["id", "timestamp", "value"]
 
-# Columns of the STAC data: one row per EGE (all but 'id' from STAC energy extension)
+# Columns of the STAC data: one row per EGE variant (all but 'id' & 'since' from energy ext)
 STAC_COLS = [
     "id",
+    "since",  # when the variant starts (in UTC)
     "entity_ids",
     "entity_name",
     "entity_type",
@@ -86,8 +89,17 @@ DEFAULTABLE_FIELDS = {
     for d in (EntityTypeDefiner, MeasurementTypeDefiner, StatusDefiner)
 }
 
-# Map: coordinate finding's output columns → the EGE table's (the same for every operator)
-LOCATION_COLS = {SYSOP_REGION_COL: "region"}
+# List: STAC fields whose value changes create a new variant of an EGE = a new STAC Item.
+# Excluded:
+# - "operator"/"generation_capacity": change back and forth (e.g. AESO's temporary derates)
+# - "id"/"lat"/"lon"/"region": one value per EGE (new ID = new EGE, location only found once)
+STAC_SPLIT_COLS = [
+    "entity_name",
+    "fuel_type",
+    "fuel_subtype",
+    "hybrid_fuel_types",
+    "status",
+]
 
 
 # ------------------------------------------------------------------
@@ -110,7 +122,7 @@ class EnergyProcessor(ABC):
         EXTRA_EGE_COLUMNS (list[str], Optional): The operator's own raw columns with one
             value per EGE (not per timestamp) that `_get_stac_fields` reads, besides the
             ones every operator keeps (s. `ege_sysop_columns`), e.g. ONS's "ceg".
-        STAC_DEFAULTS (dict[str, str], Optional): Map of STAC field → its default value, e.g.
+        STAC_DEFAULTS (dict[str, str], Optional): Map of STAC field → its default value,
             e.g. {"status": "active"}. Used when field not defined by `_get_stac_fields`.
         input_dir (Path): The directory containing subfolders of raw csv files.
         resources_dir (Path): The directory containing resources for coordinate finding.
@@ -274,7 +286,7 @@ class EnergyProcessor(ABC):
            b) bring into Zarr layout (`_prepare_for_zarr`), check (`_check_zarr_rows`),
            c) write to the release's Icechunk repository.
         3. STAC:
-           a) build one Item per EGE (via `_get_stac_fields`)
+           a) build one Item per EGE variant (via `_get_stac_fields`, s. STAC_SPLIT_COLS)
            b) build one Collection per run,
            c) validate, write and publish.
         Rows kept out of the data are written to `<output_dir>/review/` for review.
@@ -336,7 +348,9 @@ class EnergyProcessor(ABC):
             ),
         )
 
-        df_ege_sysop = pd.DataFrame()  # each EGE's own values, taken from every file
+        # Dataframe for the EGEs' own rows, stored again each time they change ("since")
+        df_ege_sysop = pd.DataFrame()
+        last_signatures = pd.Series(dtype=object)  # each EGE's latest rows (hashed)
         totals = pd.Series(dtype=float)  # each EGE's total generation
         active_periods: dict[str, set[str]] = {}  # time periods each EGE reports values
         zarr_ids: set[str] = set()  # unique IDs of EGEs in Zarr files
@@ -345,8 +359,9 @@ class EnergyProcessor(ABC):
         # Process one raw file at a time (any error names the file)
         for path in run.files:
             period = path.stem
+            period_start = get_period_bounds(period, self.TZ)[0]
             try:
-                # Build dataframe of energy generation values
+                # Build dataframe of EG ("energy generation") values
                 df_eg = load_df_from_file(path).rename(columns=self.column_mapping)
                 df_eg["id"] = self._get_global_ids(
                     codes=df_eg[self.code_col] if self.code_col else None,
@@ -356,16 +371,28 @@ class EnergyProcessor(ABC):
                 for name, rows in kept_out.items():
                     review.setdefault(name, []).append(rows)
 
-                # Collect EGEs' info from df_eg (distinct values only, latest last) - for STAC
-                df_ege_sysop_file = df_eg[["id", *self.ege_sysop_columns]]
-                df_ege_sysop = pd.concat([df_ege_sysop, df_ege_sysop_file])
-                df_ege_sysop = df_ege_sysop.drop_duplicates(keep="last")
+                # Get EGEs' rows for STAC (one STAC Item per EGE variant)
+                rows = df_eg[["id", *self.ege_sysop_columns]].drop_duplicates()
+                # --- 1. compute a hash per row (hash = unique num calculated from row values)
+                row_hashes = pd.util.hash_pandas_object(rows, index=False)
+                # --- 2. aggregate all row hashes for one EGE into a single frozenset
+                file_signatures = row_hashes.groupby(rows["id"]).agg(frozenset)
+                # --- 3. find which EGEs actually changed vs last file (hash same/different?)
+                is_changed = file_signatures.ne(
+                    last_signatures.reindex(file_signatures.index)
+                )
+                # --- 4. if a change occurred, add the EGE's rows with a new start time
+                changed_rows = rows[rows["id"].isin(file_signatures.index[is_changed])]
+                df_ege_sysop = pd.concat(
+                    [df_ege_sysop, changed_rows.assign(since=period_start)],
+                    ignore_index=True,
+                )
+                # --- 5. update last_signatures' frozenset of hashes (for next comparison)
+                last_signatures = file_signatures.combine_first(last_signatures)
 
                 # Build Icechunk (Zarr) dataframe with 3 columns (id, timestamp, value)
                 df_zarr, kept_out = self._prepare_for_zarr(df_eg, period)  # HOOK!
-                self._check_zarr_rows(
-                    df_zarr, start=get_period_bounds(period, self.TZ)[0], step=step
-                )
+                self._check_zarr_rows(df_zarr, start=period_start, step=step)
                 ic_writer.add(df_zarr["id"], df_zarr["timestamp"], df_zarr["value"])
 
                 zarr_ids.update(df_zarr["id"])
@@ -390,7 +417,7 @@ class EnergyProcessor(ABC):
             )
         self._write_review(review, run.name)
 
-        # Step 3: STAC records (one Item per EGE, one Collection for the dataset)
+        # Step 3: STAC records (one Item per EGE variant, one Collection for the dataset)
         df_stac = self._prepare_for_stac(
             df_ege_locators,
             df_ege_sysop,
@@ -405,7 +432,7 @@ class EnergyProcessor(ABC):
             snapshot=snapshot,
             tres_iso=tres_iso,
         )
-        items = stac_builder.build_items(df_stac, ic_writer.spans())
+        items = stac_builder.build_items(df_stac, ic_writer.spans(), tz=self.TZ)
         collection = stac_builder.build_collection(
             items, entities=ic_writer.entities, times=ic_writer.times
         )
@@ -480,56 +507,91 @@ class EnergyProcessor(ABC):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Bring the EGEs into the STAC_COLS layout, with the operator's fields.
+        """Bring the EGEs into the STAC_COLS layout, one row per EGE variant (STAC Item).
 
-        Shared by all operators: "id" and "entity_name" from coordinate finding's output,
-        one row per EGE, "entity_ids" (the operator's own, s. `_get_own_ids`, and the
-        locator's that located it), "lat", "lon", "region" and "geometry" (the operator's
-        own from `_get_stac_fields` if given, else a point, else the region's/country's
-        polygon). The rest comes from `_get_stac_fields`, and STAC_DEFAULTS where it gives
+        STAC column definitions shared by all operators:
+        - "id": the sysop's code, else its name (s. `_get_global_ids`),
+        - "entity_ids": operator's own (s. `_get_own_ids`) and locator's (s. `entity_ids`),
+        - "lat", "lon", "region", "geometry": operator's own (from `_get_stac_fields`) if
+          given, else a point, else region's/country's polygon = same for an EGE's variants.
+        - "entity_name": variant's raw name (coordinate finding's without raw rows) unless
+          given by `_get_stac_fields`.
+        The rest comes from `_get_stac_fields` and STAC_DEFAULTS where the former provides
         none.
+        An EGE's consecutive variants are merged where none of STAC_SPLIT_COLS changes
+        (e.g. a new capacity is defined), the later one's other values winning.
 
         Args:
             df_ege_locators (pd.DataFrame): The EGEs as coordinate finding returns them, with
                 their "id".
-            df_ege_sysop (pd.DataFrame): The EGEs' own values from the raw files.
+            df_ege_sysop (pd.DataFrame): The EGEs' own rows from the raw files, anew "since"
+                they change.
             active_periods (pd.Series): The periods each EGE reports values in, by its ID.
             totals (pd.Series): Each EGE's total generation, by its ID.
 
         Returns:
-            pd.DataFrame: The EGEs in the STAC_COLS layout.
+            pd.DataFrame: The EGE variants in the STAC_COLS layout.
 
         Raises:
-            ValueError: If `_get_stac_fields` gives an EGE more than one row.
+            ValueError: If `_get_stac_fields` gives a variant ("id", "since") twice.
         """
+        # 1. Extract STAC Item metadata from sysop and coordinate finding dataframes
         df_ege_l = df_ege_locators.copy()  # short name here to avoid lines breaks...
         df_ege_l = df_ege_l.assign(entity_name=df_ege_l[SYSOP_NAME_COL])
         df_ege_l = df_ege_l.drop_duplicates(subset="id")  # an EGE in several res
 
-        # HOOK!
-        fields = self._get_stac_fields(
+        df_stac_fields = self._get_stac_fields(  # HOOK!
             df_ege_locators=df_ege_l,
             df_ege_sysop=df_ege_sysop,
             active_periods=active_periods,
             totals=totals,
         )
-        if (twice := fields.index.duplicated()).any():
+        if (twice := df_stac_fields.index.duplicated()).any():
             raise ValueError(
-                f"`_get_stac_fields` gives {int(twice.sum())} EGEs more than one row, "
-                f"e.g. {sorted(set(fields.index[twice]))[:5]}: one Item each expected."
+                f"`_get_stac_fields` gives {int(twice.sum())} EGE variants more than one "
+                f"row, e.g. {sorted(set(df_stac_fields.index[twice]))[:5]}: one Item "
+                "each expected."
             )
 
-        drop_cols = [c for c in fields.columns if c in df_ege_l]
+        # 2. Define EGE variants that will later become STAC Items
+        # --- 1. give each variant its raw name at the start of its file, unless already given
+        df_ege_variants = df_ege_sysop.drop_duplicates(subset=["id", "since"])
+        names = df_ege_variants.set_index(["id", "since"])[self.name_col]
+        if "entity_name" not in df_stac_fields:
+            df_stac_fields["entity_name"] = names
+        df_stac_fields["entity_name"] = df_stac_fields["entity_name"].fillna(names)
+
+        # --- 2. merge consecutive variants where the values in STAC_SPLIT_COLS do not change
+        df_stac_fields = df_stac_fields.sort_index()
+        key = df_stac_fields.reindex(columns=STAC_SPLIT_COLS).assign(
+            entity_name=df_stac_fields["entity_name"].map(
+                normalize_name, na_action="ignore"
+            )
+        )
+        key = key.map(lambda v: repr(v) if isinstance(v, (str, list)) else "")
+        variant = key.ne(key.groupby(level="id").shift()).any(axis=1).cumsum()
+        df_stac_fields = df_stac_fields.reset_index()
+        since = df_stac_fields.groupby(variant.to_numpy())["since"].transform("first")
+        df_stac_fields = (
+            df_stac_fields.assign(since=since).groupby(variant.to_numpy()).tail(1)
+        )
+
+        drop_cols = [c for c in df_stac_fields.columns if c in df_ege_l and c != "id"]
         df_ege_l = df_ege_l.drop(columns=drop_cols)
-        df_ege_l = df_ege_l.merge(fields, left_on="id", right_index=True, how="left")
+        df_ege_l = df_ege_l.merge(df_stac_fields, on="id", how="left")
+        df_ege_l["entity_name"] = df_ege_l["entity_name"].fillna(
+            df_ege_l[SYSOP_NAME_COL]  # EGEs without raw rows
+        )
         df_ege_l["entity_ids"] = entity_ids(df_ege_l, own=self._get_own_ids(df_ege_l))
 
-        # reformat to proper layout (only STAC columns, empty where sysop provides none)
-        df_stac = df_ege_l.rename(columns=LOCATION_COLS).reindex(columns=STAC_COLS)
-        # fill in processor-specific defaults
+        # 3. Reformat to proper layout (only STAC columns, empty where sysop provides none)
+        df_stac = df_ege_l.rename(columns={SYSOP_REGION_COL: "region"})
+        df_stac = df_stac.reindex(columns=STAC_COLS)
+
+        # 4. Fill in processor-specific defaults
         df_stac = df_stac.fillna(self.STAC_DEFAULTS)
 
-        # define geometry
+        # 5. Define geometry
         df_stac["geometry"] = geometries(
             df_stac, country=self.country, region_reg=self.region_reg
         )
@@ -543,20 +605,27 @@ class EnergyProcessor(ABC):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Give each EGE's operator-specific STAC fields, e.g. fuels, status, capacity.
+        """Give each EGE variant's sysop-specific STAC fields, e.g. fuels, status.
+
+        New variants of an EGE occur where specific EGE metadata (= values in STAC_SPLIT_COLS)
+        changes. This is indicated by the timestamp in the "since" column. The timestamp
+        is defined by the raw file name (if a day, YYYY-MM-DD; if a month, YYYY-MM-01).
+        An EGE's first value in a file counts, so if a change occurs during a day / month,
+        the new variant starts from the next file.
+        `_prepare_for_stac` merges variants whose STAC_SPLIT_COLS stay the same.
 
         Args:
             df_ege_locators (pd.DataFrame): Dataframe with EGE info from coordinate finding,
                 once per "id" with "entity_name".
-            df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files,
-                (s. `ege_sysop_columns`).
+            df_ege_sysop (pd.DataFrame): Dataframe with EGE info from sysop's raw EG files
+                (s. `ege_sysop_columns`), its rows anew "since" they change.
             active_periods (pd.Series): The periods each EGE reports values in, by its ID.
             totals (pd.Series): Each EGE's total generation, by its ID.
 
         Returns:
-            pd.DataFrame: Indexed by EGE ID (one row each), with any STAC_COLS
-                (e.g. "fuel_type"); "entity_name" replaces the default. Further columns
-                are available to `_get_own_ids`.
+            pd.DataFrame: Indexed by "id" and "since" (one row per variant), with
+                any STAC_COLS (e.g. "fuel_type"); "entity_name" replaces the default.
+                Further columns are available to `_get_own_ids`.
         """
 
     def _get_own_ids(self, df_ege_locators: pd.DataFrame) -> dict[str, pd.Series]:

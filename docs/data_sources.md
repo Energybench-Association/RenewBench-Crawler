@@ -373,12 +373,8 @@ General:
 - Coordinates: taken from CEN's plant registry first. A plant whose registry name differs
   from CEN's `central`, or whose registry point lies outside its own registry region, is
   left to [coordinate finding](coordinate_finding.md).
-- Translations: Spanish to English for fuel types, status definition and names (for name
-  matching).
+- Translations: Spanish to English for fuel types and names (for name matching).
 - Mappings ([`rbc/energy/cen/mappings.py`](../rbc/energy/cen/mappings.py)):
-  - status: square bracket terms in `central` and `estado` to `STATUSES_TO_STAC`.
-    A square bracket term in `central` (e.g. `[NO_MOSTRAR]`) is the EGE's true status and
-    overrides `estado`.
   - fuel: `tipo_tecnologia`/`subtipo_tecnologia` to `FUELS_TO_STAC`; cogeneration
     (`Térmica/Cogeneración`) names no fuel, so each such plant's own is listed there.
 
@@ -424,7 +420,11 @@ Energy extension:
     operating configurations (`id_opreal`, e.g. one per unit combination and fuel mode),
     which run at the same time, so the processor sums them per plant and hour.
 - `fuel_type`/`fuel_subtype`: using defined mapping.
-- `status`: using defined mapping.
+- `status`: not given, as CEN's generation data has no column for it. The square bracket
+  term in some names (e.g. `[NO_MOSTRAR]`) isn't interpreted, only removed from the name.
+  Similarly, the `estado` ("status") column from the CEN location API endpoint (coordinate
+  finding source) is not used, as that only defines the status at the time of the request
+  (e.g. in the year 2026).
 
 </details>
 
