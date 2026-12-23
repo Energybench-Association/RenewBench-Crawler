@@ -144,9 +144,8 @@ class EnergyProcessor(ABC):
         shared (SharedResources | None): Coordinate finding's resources, None without it.
         region_reg (RegionRegistry | None): Natural Earth region lookup (from `shared`),
             None without coordinate finding.
-        df_official (pd.DataFrame | None): The operator's official locator (e.g. its plant
-            registry), one row per ID in "id" (s. `_add_official_loc_columns`), set by the
-            child; None without one.
+        df_official (pd.DataFrame | None): The operator's own location data, one row per ID
+            in "id" (s. `_add_official_loc_columns`), set by the child; None without any.
     """
 
     DATASET: ClassVar[DatasetInfo]
@@ -450,7 +449,7 @@ class EnergyProcessor(ABC):
     # HOOKS (operator-specific)
     # ------------------------------------------------------------------
     def _get_own_coordinates(self, df_ege_run: pd.DataFrame) -> pd.DataFrame:
-        """Add the operator's own coordinates to its EGE rows (e.g. from a registry).
+        """Add the operator's own coordinates to its EGE rows (from its location data).
 
         Without coordinate finding (not `name_matchable`), the result must have
         its layout: one row per EGE, with the 'sysop.*' columns, "lat" and "lon".

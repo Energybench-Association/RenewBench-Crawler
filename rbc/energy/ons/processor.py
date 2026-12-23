@@ -83,7 +83,7 @@ class OnsProcessor(EnergyProcessor):
     """ONS data processor (s. `EnergyProcessor`).
 
     This processor implements the following abstract methods / hooks:
-    - ✘ _get_own_coordinates: ONS has no registry of its own, solely uses coordinate finding.
+    - ✘ _get_own_coordinates: ONS has no own location data, solely uses coordinate finding.
     - ✔ _clean_file: Data checks (MODE_COL values).
     - ✔ _prepare_for_zarr: Data reformatting (timestamps).
     - ✔ _get_stac_fields: Metadata formatting.

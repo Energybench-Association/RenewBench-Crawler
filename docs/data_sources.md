@@ -160,7 +160,7 @@ RenewBench-Crawler package.
      Box` and save.
      - Under `Developer Token`: click the `Generate Developer Token` button or directly
        copy the existing token. This is your API token!
-- Registry: AESO's [Connection Project Map](https://www.aeso.ca/grid/transmission-projects/connection-project-reporting/)
+- Location data: AESO's [Connection Project Map](https://www.aeso.ca/grid/transmission-projects/connection-project-reporting/)
   has an "Existing Generation" layer: one point per generating unit, with its asset's ID
   (= `Asset Short Name`) and pool participant, public as an ArcGIS feature layer.
 - License: non-commercial, personal or educational use, "provided that the material is
@@ -205,13 +205,13 @@ RenewBench-Crawler package.
 
 General:
 - Access: none needed (the box token is only for downloading).
-- Coordinates: taken from AESO's unit registry first (s. Access), by asset ID. An asset
+- Coordinates: taken from AESO's location data first (s. Access), by asset ID. An asset
   whose units lie more than 1 km apart (e.g. BOW1, the Bow River hydro plants) still counts
-  as located by the registry (its units' mean point, so it isn't matched), and its STAC
-  geometry is its sites (a MultiPoint). Assets not in the registry (retired ones,
+  as located by it (its units' mean point, so it isn't matched), and its STAC geometry is
+  its sites (a MultiPoint). Assets not in the location data (retired ones,
   e.g. Sundance #1-5) are left to [coordinate finding](coordinate_finding.md).
   Every asset's region is Alberta (AESO's own `Region` is an AESO planning region), except
-  for one registry point outside it (Fort Nelson in BC is on AESO's grid).
+  for one point outside it (Fort Nelson in BC is on AESO's grid).
 - Names: `Asset Name` without its leading code (`AFG1 APF Athabasca` → `APF Athabasca`),
   for name matching and STAC.
 - Mappings ([`rbc/energy/aeso/mappings.py`](../rbc/energy/aeso/mappings.py)):
@@ -243,10 +243,13 @@ Energy extension:
 - `entity_type`: `'facility'` (an asset); `'portfolio'` for an asset on several sites (s.
   Coordinates); `'group'` for assets that are parts of one plant (e.g. `Sundance #1` to
   `#6`, by name and location).
-- `operator`: the registry's pool participant (today's, only for assets it lists).
-- `fuel_type`/`fuel_subtype`: using defined mapping; `generation_capacity` (or
-  `storage_power` for storage): `Maximum Capability`. Both the latest the data reports.
+- `operator`: the location data's pool participant (today's, only for assets it lists).
+- `fuel_type`/`fuel_subtype`: using defined mapping
+- `generation_capacity` (or `storage_power` for storage): `Maximum Capability`.
 - `status`: AESO provides none.
+
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status`
+of an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-01`.
 
 </details>
 
@@ -369,9 +372,9 @@ Energy extension:
 **Processing** (`python -m scripts.energy.cen_process`, s. [usage guide](guide_usage.md))
 
 General:
-- Access: an API token is required to access the CEN plant registry for location finding.
-- Coordinates: taken from CEN's plant registry first. A plant whose registry name differs
-  from CEN's `central`, or whose registry point lies outside its own registry region, is
+- Access: an API token is required to access CEN's location data.
+- Coordinates: taken from CEN's location data first. A plant whose name there differs
+  from CEN's `central`, or whose point lies outside the region given there, is
   left to [coordinate finding](coordinate_finding.md).
 - Translations: Spanish to English for fuel types and names (for name matching).
 - Mappings ([`rbc/energy/cen/mappings.py`](../rbc/energy/cen/mappings.py)):
@@ -426,6 +429,9 @@ Energy extension:
   finding source) is not used, as that only defines the status at the time of the request
   (e.g. in the year 2026).
 
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status` of
+an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-DD`.
+
 </details>
 
 
@@ -473,7 +479,7 @@ Energy extension:
 **Processing** (`python -m scripts.energy.ons_process`, s. [usage guide](guide_usage.md))
 
 General:
-- Coordinates: ONS has no plant registry, so all EGEs go through
+- Coordinates: ONS has no location data of its own, so all EGEs go through
   [coordinate finding](coordinate_finding.md).
 - Translations: Portuguese to English of fuel types and name words (for name matching).
 - Mappings ([`rbc/energy/ons/mappings.py`](../rbc/energy/ons/mappings.py)):
@@ -560,6 +566,9 @@ Energy extension:
       without any shared words in names, use EGE name with largest output (e.g. "Belo Monte"
       for Belo Monte / Pimental).
 - `fuel_type`/`fuel_subtype`: using defined mapping.
+
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status` of
+an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-01`.
 
 </details>
 
