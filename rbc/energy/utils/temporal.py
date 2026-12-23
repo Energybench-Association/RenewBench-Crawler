@@ -7,11 +7,8 @@ from typing import Literal
 
 import pandas as pd
 
-from rbc.energy.utils.downloading import DATE_PATTERN, TRES_PATTERN
 from rbc.utils.errors import InvalidError
-
-# Map: the resolution's unit → its ISO 8601 duration, e.g. "15min" → "PT15M"
-ISO_DURATIONS = {"min": "PT{}M", "h": "PT{}H", "d": "P{}D"}
+from rbc.utils.temporal import DATE_PATTERN
 
 
 def to_utc(
@@ -87,26 +84,3 @@ def get_period_bounds(period: str, tz: str) -> tuple[pd.Timestamp, pd.Timestamp]
         for d in (first, first + following)
     )
     return start, end
-
-
-def get_resolution(tres: str) -> tuple[pd.Timedelta, str]:
-    """Read a raw data directory's temporal resolution.
-
-    Args:
-        tres (str): The directory's name, as DownloadTask names it, e.g. "1h", "15min".
-
-    Returns:
-        tuple[pd.Timedelta, str]: The time step (`step`) to compute with, and the
-            resolution as an ISO 8601 duration (`tres_iso`, e.g. "PT1H", "PT15M"), as
-            repository prefixes and STAC name it.
-
-    Raises:
-        InvalidError: If the name isn't a temporal resolution.
-    """
-    if not (match := TRES_PATTERN.fullmatch(tres)):
-        raise InvalidError(
-            f"'{tres}' isn't a temporal resolution such as '1h' or '15min'."
-        )
-    count, unit = match.groups()
-    step = pd.Timedelta(int(count), unit="D" if unit == "d" else unit)  # 'd' deprecated
-    return step, ISO_DURATIONS[unit].format(int(count))

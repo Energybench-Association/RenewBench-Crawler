@@ -40,7 +40,7 @@ from rbc.energy.utils.stac.entity import EntityTypeDefiner, entity_ids
 from rbc.energy.utils.stac.geometry import geometries
 from rbc.energy.utils.stac.measurement import MeasurementTypeDefiner
 from rbc.energy.utils.stac.status import StatusDefiner
-from rbc.energy.utils.temporal import get_period_bounds, get_resolution
+from rbc.energy.utils.temporal import get_period_bounds
 from rbc.publish.icechunk_store import (
     EnergyIcechunkWriter,
     get_storage_location,
@@ -56,6 +56,7 @@ from rbc.publish.stac import (
 )
 from rbc.utils.errors import DataStructureError, MissingDataError
 from rbc.utils.io import load_df_from_file, write_df_to_csv
+from rbc.utils.temporal import get_resolution
 
 # Columns of the Zarr data: one row per EGE and timestamp
 ZARR_COLS = ["id", "timestamp", "value"]

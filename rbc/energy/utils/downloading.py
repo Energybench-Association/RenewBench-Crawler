@@ -5,7 +5,6 @@ Shared base of the energy data downloaders: tasks, their threading and retries.
 
 import os
 import pickle
-import re
 import threading
 import time
 import urllib
@@ -26,6 +25,7 @@ from rbc.utils.errors import (
     RateLimitError,
 )
 from rbc.utils.io import write_df_to_csv, write_dict_to_json
+from rbc.utils.temporal import DATE_PATTERN, TRES_PATTERN
 
 WORKERS = 4
 ASYNC_WORKERS = 10
@@ -33,10 +33,6 @@ MAX_RETRIES = 3
 RETRY_DELAY = 5
 MAX_RATE_LIMIT_RETRIES = 6
 RATE_LIMIT_RETRY_DELAY = 15
-
-# Patterns for enforcing & matching task-specific formats (e.g. for raw data file naming)
-TRES_PATTERN = re.compile(r"^(\d+)(h|min|d)$")  # temporal res (e.g. "1h", "15min")
-DATE_PATTERN = re.compile(r"^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$")
 
 RETRY_ERRORS = (
     # requests / urllib3 (used by requests.get/head)
