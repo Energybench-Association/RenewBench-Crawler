@@ -10,7 +10,6 @@ and `build_shared_resources` to build the expensive, run-scoped resources
 from dataclasses import dataclass
 from pathlib import Path
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import OPERATOR_METADATA
 from rbc.coordinates.pipelines._base import BasePipeline
 from rbc.coordinates.pipelines.default import DefaultPipeline
@@ -21,6 +20,7 @@ from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.resources.osmpp import OSMPPLocator
 from rbc.coordinates.resources.overpass import OverpassLocator
 from rbc.coordinates.resources.ppm import PPMLocator
+from rbc.energy.utils.load import Run
 
 __all__ = [
     "BasePipeline",

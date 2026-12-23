@@ -6,7 +6,9 @@ Used as a veto in name matching (see ``matcher._compare_region``) and as a final
 on all matched EGEs (see ``BasePipeline._step_validate_region``).
 """
 
+import re
 from pathlib import Path
+from typing import NamedTuple
 
 import geopandas as gpd
 from loguru import logger
@@ -21,6 +23,8 @@ from rbc.coordinates.utils.values import normalize_name, strip_str
 NE_URL = "https://naciscdn.org/naturalearth/10m/cultural/"
 NE_ADMIN1_FILE = "ne_10m_admin_1_states_provinces.zip"
 NE_ADMIN1_ZIP_URL = NE_URL + NE_ADMIN1_FILE
+# Pattern: an ISO 3166-2 code (NE marks its stand-ins with "~", e.g. "-99-X16~", "XK-X01~")
+ISO_3166_2_PATTERN = re.compile(r"^[A-Z]{2}-[A-Z0-9]{1,3}$")
 # Tolerance for boundary imprecision (e.g. offshore wind, hydro plants on border rivers)
 BUFFER_KM = 20.0
 
@@ -29,6 +33,14 @@ REGION_ALIASES: dict[str, str] = {
     "Metropolitana de Santiago": "Región Metropolitana de Santiago",  # CL (CEN registry)
     "Magallanes y de la Antártica Chilena": "Región de Magallanes y de la Antártica Chilena",
 }
+
+
+class _Region(NamedTuple):
+    """A region's polygons (exact, buffered by BUFFER_KM) and ISO 3166-2 code."""
+
+    exact: PreparedGeometry
+    buffered: PreparedGeometry
+    code: str | None  # e.g. "CA-AB"
 
 
 class RegionRegistry:
@@ -58,9 +70,8 @@ class RegionRegistry:
         self.update = update
 
         self.df_admin1: gpd.GeoDataFrame | None = None  # the whole admin-1 dataset
-        self.cache_country_index: dict[
-            str, dict[str, tuple[PreparedGeometry, PreparedGeometry]]
-        ] = {}  # cache for prepared polygons per country, built on first use
+        # cache for each country's regions by name, built on first use
+        self.cache_country_index: dict[str, dict[str, _Region]] = {}
 
     # ------------------------------------------------------------------
     # Public API
@@ -86,15 +97,14 @@ class RegionRegistry:
         if not region:
             return "unknown"  # no info
 
-        polys = self._get_country_polys(country).get(region)
-        if polys is None:
+        found = self._get_country_regions(country).get(region)
+        if found is None:
             return "unknown"  # unresolvable name must never veto
 
         point = Point(cand_coord[1], cand_coord[0])  # shapely is (x=lon, y=lat)
-        exact, buffered = polys
-        if exact.contains(point):
+        if found.exact.contains(point):
             return "within_borders"
-        if buffered.contains(point):
+        if found.buffered.contains(point):
             return "within_bounds"
 
         return "mismatch"
@@ -124,19 +134,30 @@ class RegionRegistry:
                 return None
             geom = gdf.geometry.union_all()
         else:
-            polys = self._get_country_polys(country).get(normalize_name(region))
-            if polys is None:
+            found = self._get_country_regions(country).get(normalize_name(region))
+            if found is None:
                 return None
-            geom = polys[0].context
+            geom = found.exact.context
         return geom.buffer(generalize).simplify(generalize) if generalize else geom
+
+    def iso_code(self, country: str, region: str) -> str | None:
+        """Give a region's ISO 3166-2 code (e.g. "Alberta" -> "CA-AB").
+
+        Args:
+            country (str): The region's country.
+            region (str): The region's name, as the sysop gives it.
+
+        Returns:
+            str | None: The ISO 3166-2 code, None if the region is unknown.
+        """
+        found = self._get_country_regions(country).get(normalize_name(region))
+        return found.code if found is not None else None
 
     # ------------------------------------------------------------------
     # Internal helpers
     # ------------------------------------------------------------------
-    def _get_country_polys(
-        self, country: str
-    ) -> dict[str, tuple[PreparedGeometry, PreparedGeometry]]:
-        """Map normalized region names of a country to their (exact, buffered) polygons.
+    def _get_country_regions(self, country: str) -> dict[str, _Region]:
+        """Map normalized region names of a country to their polygons and ISO code.
 
         Calculated once per country for fast point-in-polygon checks. Defines an exact and
         buffered polygon, so `classify_match` can tell "inside" from "just over the border".
@@ -145,13 +166,12 @@ class RegionRegistry:
             country (str): The country to map to.
 
         Returns:
-            dict[str, tuple[PreparedGeometry, PreparedGeometry]]: A dictionary mapping
-                the region name to its geometry (exact, buffered).
+            dict[str, _Region]: A dictionary mapping the region name to its region.
         """
         if country in self.cache_country_index:
             return self.cache_country_index[country]
 
-        index: dict[str, tuple[PreparedGeometry, PreparedGeometry]] = {}
+        index: dict[str, _Region] = {}
         self.cache_country_index[country] = index
 
         # 1. filter to the country ("Amazonas" exists in BR, CO, PE and VE)
@@ -174,17 +194,22 @@ class RegionRegistry:
         )
 
         for _, row in gdf.iterrows():
-            polys = (prep(row["geometry"]), prep(row["buffered"]))
+            code = strip_str(row.get("iso_3166_2")) or ""
+            found = _Region(
+                prep(row["geometry"]),
+                prep(row["buffered"]),
+                code if ISO_3166_2_PATTERN.match(code) else None,
+            )
 
             for col in ("name", "name_en", "name_alt"):  # "name_alt" vals "|"-separated
                 for alt in (strip_str(row.get(col)) or "").split("|"):
                     if name := normalize_name(alt):
-                        index.setdefault(name, polys)
+                        index.setdefault(name, found)
 
         # 3. add the sysop's own names for regions (only where the region is this country's)
         for alias, ne_name in REGION_ALIASES.items():
-            if (polys_ne := index.get(normalize_name(ne_name))) is not None:
-                index.setdefault(normalize_name(alias), polys_ne)
+            if (found_ne := index.get(normalize_name(ne_name))) is not None:
+                index.setdefault(normalize_name(alias), found_ne)
 
         return index
 

@@ -38,6 +38,7 @@ def admin1_gdf() -> gpd.GeoDataFrame:
                 "name": "Testshire",
                 "name_en": "Testshire",
                 "name_alt": "Teszt|Testshire Province",
+                "iso_3166_2": "TL-TS",
                 "geometry": box(10.0, 50.0, 11.0, 51.0),
             },
             {
@@ -45,6 +46,7 @@ def admin1_gdf() -> gpd.GeoDataFrame:
                 "name": "Farshire",
                 "name_en": "Farshire",
                 "name_alt": None,
+                "iso_3166_2": "TL-X01~",  # NE's stand-in for a region without a code
                 "geometry": box(20.0, 40.0, 21.0, 41.0),
             },
         ],
@@ -102,6 +104,35 @@ def test_geometry_unknown(
     """
     with patch(f"{NE_MODULE}.gpd.read_file", return_value=admin1_gdf):
         assert RegionRegistry().geometry(country, region) is None
+
+
+# ----------------------------------
+# Tests - RegionRegistry.iso_code
+# ----------------------------------
+class TestIsoCode:
+    """Tests for RegionRegistry.iso_code."""
+
+    @pytest.mark.parametrize(
+        "region, expected",
+        [
+            ("Testshire", "TL-TS"),
+            ("Teszt", "TL-TS"),  # "name_alt" alias
+            ("Farshire", None),  # NE's stand-in, no real code
+            ("Nowhereshire", None),  # unknown region
+        ],
+    )
+    def test_code_by_any_region_name(
+        self, admin1_gdf: gpd.GeoDataFrame, region: str, expected: str | None
+    ) -> None:
+        """Happy + failure paths: a region's ISO 3166-2 code, None without a real one.
+
+        Args:
+            admin1_gdf (gpd.GeoDataFrame): Stand-in admin-1 frame.
+            region (str): The region's name.
+            expected (str | None): The expected code.
+        """
+        with patch(f"{NE_MODULE}.gpd.read_file", return_value=admin1_gdf):
+            assert RegionRegistry().iso_code("Testland", region) == expected
 
 
 # ----------------------------------

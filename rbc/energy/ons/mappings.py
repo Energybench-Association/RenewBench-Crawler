@@ -1,9 +1,10 @@
 """ONS MAPPINGS."""
 
+from rbc.energy.utils.mappings import OperatorInfo
 from rbc.energy.utils.stac.fuel import Fuel, RawFuel
 
 # ---------------------------------------------------------------------------
-# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# Coordinate Finding Definitions
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
 FUELTYPE_BASE_MAPPING = {
@@ -55,15 +56,25 @@ EGE_NAME_BASE_TRANSLATIONS = {
     "Industrial": "industrial",
     "Resíduos": "waste",
     # from Operator (ONS)
-    "Central": "power plant",
+    "Central": "power station",
     "Pequena": "small",
-    "Gov": "operator",
+    "Usi": "power station",  # usina (e.g. "Usi PCH Conjunto Blumenau")
+    "PCH": "small hydroelectric power station",  # pequ. central hidr. ("PCH Anhanguera")
+    "UTE": "thermal power station",  # usina termelétrica (e.g. "UTE Distrito 1")
     "Governador": "operator",
+    "Gov": "operator",
+    "Eol": "wind",  # = eólico/eólica (e.g. "Conj. Eol. Brotas de Macaúbas")
+    "Fotov": "solar photovoltaic",  # = fotovoltaica (e.g. "PQU SPSP FOTOV MMGD")
+    "FV": "solar photovoltaic",  # e.g. "Conj. FV SJP"
+    "Hid": "hydro",  # = hidráulica (e.g. "PQU SPMG HID - CARGA GLOBAL")
+    "Hidra": "hydro",  # e.g. "PQU TO NORTE HIDRA - CARGA GLOBAL"
+    "Term": "thermal",  # = térmica (e.g. "PQU SPSP TERM - CARGA GLOBAL")
+    "Ter": "thermal",  # e.g. "PQU TO NORTE TER - CARGA GLOBAL"
     # from Locator (OSM)
     "Casa": "house",
     "Força": "power",
     "Usina": "power station",
-    "UHE": "hydroelectric power station",
+    "UHE": "hydroelectric power station",  # usina hidrelétrica (e.g. UHE Santo Antonio)
     "Barragem": "dam",
 }
 EGE_NAME_TRANSLATIONS = EGE_NAME_BASE_TRANSLATIONS.copy()
@@ -80,6 +91,30 @@ for key, value in EGE_NAME_BASE_TRANSLATIONS.items():
             EGE_NAME_TRANSLATIONS[key.removesuffix("m") + "ns"] = value
         elif key.endswith("el"):
             EGE_NAME_TRANSLATIONS[key.removesuffix("l") + "is"] = value
+
+
+# ---------------------------------------------------------------------------
+# Operator Definition (OPERATOR_INFO, for coordinate finding & processing)
+# ---------------------------------------------------------------------------
+# ONS's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
+OPERATOR_INFO = OperatorInfo(
+    name_matchable=True,
+    country="Brazil",
+    name_col="nom_usina",
+    name_str_style="real",
+    name_mapping=EGE_NAME_TRANSLATIONS,
+    code_col="id_ons",
+    fuel_col="nom_tipousina",
+    fuel_sub_col="nom_tipocombustivel",
+    fuel_mapping=FUELTYPE_MAPPING,
+    region_col="nom_estado",
+    time_col="din_instante",
+    value_col="val_geracao",
+)
+
+# ONS's other raw columns (processing only)
+MODE_COL = "cod_modalidadeoperacao"  # Operation mode, e.g. TIPO I, Conjunto de Usinas
+CEG_COL = "ceg"  # ANEEL's plant code, e.g. 'UHE.PH.AM.000190-2.01' ('-'/'ND' if none)
 
 
 # ---------------------------------------------------------------------------
@@ -115,10 +150,10 @@ ENTITY_TYPES_TO_STAC = {
     "TIPO II-B": "facility",
     "TIPO II-C": "facility",
     "TIPO III": "facility",
-    # groups of plants reported together
-    "Conjunto de Usinas": "portfolio",  # Tipo II-C plants in ONS's operating adjustments
-    "Pequenas Usinas (Tipo III)": "portfolio",  # small plants without relation to ONS
-    "Pequenas Usinas (MMGD)": "portfolio",  # micro/mini distributed generation, per area
+    # groups of plants reported together (no owner in common known: not a "portfolio")
+    "Conjunto de Usinas": "aggregate",  # Tipo II-C plants in ONS's operating adjustments
+    "Pequenas Usinas (Tipo III)": "aggregate",  # small plants without relation to ONS
+    "Pequenas Usinas (MMGD)": "aggregate",  # micro/mini distributed generation, per area
 }
 
 # ======= MEASUREMENT TYPES =======

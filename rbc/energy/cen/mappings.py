@@ -1,9 +1,11 @@
 """CEN MAPPINGS."""
 
-from rbc.energy.utils.stac.fuel import Fuel, RawFuel
+from rbc.energy.utils.mappings import OperatorInfo
+from rbc.energy.utils.stac.fuel import CitedFuels, Fuel, RawFuel
+from rbc.publish.providers import GEM, OSM, Link
 
 # ---------------------------------------------------------------------------
-# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# Coordinate Finding Definitions
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
 FUELTYPE_BASE_MAPPING = {
@@ -15,7 +17,7 @@ FUELTYPE_BASE_MAPPING = {
     "Eólica": "wind",
     "Solar": "solar",
     "BESS": "battery energy storage system",
-    # subtypes for thermal
+    # subtypes for Térmica (thermal)
     "Diésel": "diesel oil",
     "Fuel Oil": "fuel oil",
     "Carbón": "coal",
@@ -26,10 +28,10 @@ FUELTYPE_BASE_MAPPING = {
     "Termosolar": "concentrated solar power, CSP",
     "PetCoke": "petroleum coke, petcoke",
     "GLP": "liquefied petroleum gas, LPG",
-    # subtypes for hydro
+    # subtypes for Hidráulica (hydro)
     "Embalse": "hydro dam reservoir",
     "Pasada": "hydro river",
-    # subtypes for BESS
+    # subtypes for BESS (battery storage)
     "Inyección": "battery storage discharge injection",
     "Retiro": "battery storage charge withdrawal",
 }
@@ -87,6 +89,33 @@ for key, value in EGE_NAME_BASE_TRANSLATIONS.items():
 
 
 # ---------------------------------------------------------------------------
+# Operator Definition (OPERATOR_INFO, for coordinate finding & processing)
+# ---------------------------------------------------------------------------
+# CEN's raw data, as coordinate finding and the processor read it (s. OperatorInfo)
+OPERATOR_INFO = OperatorInfo(
+    name_matchable=True,
+    country="Chile",
+    name_col="central",
+    name_str_style="real",
+    name_mapping=EGE_NAME_TRANSLATIONS,
+    fuel_col="tipo_tecnologia",
+    fuel_sub_col="subtipo_tecnologia",
+    fuel_mapping=FUELTYPE_MAPPING,
+    code_col="id_central",
+    time_col="fecha_hora",
+    value_col="gen_real_mw",
+    capacity_col="potencia_maxima",
+    operator_col="propietario",
+)
+
+# CEN's other raw columns (processing only)
+CONFIG_COL = "id_opreal"  # a CEN EGE's ('central') operating configuration
+HOUR_COL = (
+    "hora"  # the local clock's hour (1-24, 25 after DST ends; s. `_hours_to_utc`)
+)
+
+
+# ---------------------------------------------------------------------------
 # STAC Definitions (the energy extension's vocabulary)
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
@@ -109,25 +138,55 @@ FUELS_TO_STAC: dict[RawFuel, Fuel] = {
     ("Térmica", "Biomasa"): Fuel("biomass"),
     ("Térmica", "Termosolar"): Fuel("solar", "csp"),
 }
-# Manual map: CEN's combination w/o fuel → each EGE's own STAC fuel, by its global ID
-FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuel]] = {
-    ("Térmica", "Cogeneración"): {  # combined heat and power
-        "cen-397": Fuel("wasteheat", "chp"),  # PLANTA DE ACIDO SULFURICO MEJILLONES
-        "cen-1844": Fuel("biomass", "chp"),  # ARAUCO MAPA (pulp mill)
-        "cen-1907": Fuel("biomass", "chp"),  # NUEVA ALDEA (pulp mill, black liquor)
-    },
-}
 
-# ======= STATUSES =======
-# Map: CEN's status → STAC status
-STATUSES_TO_STAC = {
-    # square bracket term in CEN's 'central' (name) = the true status, before 'estado'
-    "NO_MOSTRAR": "decommissioned",
-    "EN_REVISION": "under_construction",
-    # the CEN registry's 'estado' (status)
-    "Operativa": "active",
-    "Operativa – Autodespacho DS88": "active",  # self-dispatched small plant (DS 88)
-    "En Pruebas": "active",  # generating, in commissioning tests
-    "En Construcción": "under_construction",
-    "Fuera de Servicio": "inactive",  # out of service (the registry has no "retired")
+# Manual map: CEN's combination w/o fuel → each EGE's own STAC fuel, by its global ID
+FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, CitedFuels]] = {
+    ("Térmica", "Cogeneración"): {  # combined heat and power = "chp"
+        # PLANTA DE ACIDO SULFURICO MEJILLONES: steam from the acid process' heat
+        # Inspection report DFZ-2024-80-II-RCA, 2024-06, p. 2 (PDF p. 3), section 1:
+        # "vapor producido al recuperar el calor de los procesos propios de la planta"
+        "cen-397": CitedFuels(
+            fuels=Fuel("wasteheat", "chp"),
+            links=[
+                Link(
+                    name="Superintendencia del Medio Ambiente (SMA)",
+                    title="Planta Ácido Sulfúrico Mejillones, inspection report "
+                    "DFZ-2024-80-II-RCA",
+                    url="https://snifa.sma.gob.cl/General/Descargar/1104370862",
+                    viewed="2026-12-23",
+                )
+            ],
+        ),
+        # ARAUCO MAPA: "bioenergy: wood & other biomass (solids)" (GEM)
+        "cen-1844": CitedFuels(
+            fuels=Fuel("biomass", "chp"),
+            links=[
+                Link(
+                    name=GEM.name,
+                    title="Arauco power station",
+                    url="https://www.gem.wiki/Arauco_power_station",
+                    viewed="2026-12-23",
+                ),
+                Link(
+                    name="Arauco",
+                    title="ARAUCO approves the construction of MAPA, the largest "
+                    "investment in the company's history",
+                    url="https://arauco.com/mo/?p=5824",
+                    viewed="2026-12-23",
+                ),
+            ],
+        ),
+        # NUEVA ALDEA: plant:source=biomass, operator=Arauco Bioenergía (OSM)
+        "cen-1907": CitedFuels(
+            fuels=Fuel("biomass", "chp"),
+            links=[
+                Link(
+                    name=OSM.name,
+                    title="Central Termoeléctrica Nueva Aldea",
+                    url="https://www.openstreetmap.org/way/1203909128",
+                    viewed="2026-12-23",
+                )
+            ],
+        ),
+    },
 }

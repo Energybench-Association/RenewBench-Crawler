@@ -126,10 +126,10 @@ def test_stac_fuels_hybrid_and_unknown(proc: OnsProcessor) -> None:
             "fuel_subtype": ["Eólica", "Fotovoltaica", "Óleo Diesel"],
         }
     )
-    out = proc.fuel_def.map(df)
+    out = proc.fuel_def.map(df).drop(columns="fuel_links")
     assert out.fillna("-").values.tolist() == [
-        ["hybrid", "-", ["solar", "wind"]],
-        ["oil", "diesel", "-"],
+        ["hybrid", ["pv"], ["solar", "wind"]],
+        ["oil", ["diesel"], "-"],
     ]
 
     df.loc[2, "fuel_subtype"] = "Unknown fuel"
@@ -181,6 +181,7 @@ def test_ege_fields_by_operating_mode(proc: OnsProcessor) -> None:
     df_ege_sysop = pd.DataFrame(
         {
             "id": ids,
+            "since": pd.Timestamp("2020-01-01 03:00", tz="UTC"),
             "id_ons": ids,
             "ceg": [r[2] for r in raw],
             "cod_modalidadeoperacao": [r[3] for r in raw],
@@ -191,12 +192,14 @@ def test_ege_fields_by_operating_mode(proc: OnsProcessor) -> None:
     active_periods = pd.Series({i: {"2020-01"} for i in ids}, dtype=object)
     totals = pd.Series(1.0, index=ids)
 
-    out = proc._get_stac_fields(df_ege_locators, df_ege_sysop, active_periods, totals)
+    out = proc._get_stac_fields(
+        df_ege_locators, df_ege_sysop, active_periods, totals
+    ).droplevel("since")
 
     assert out["entity_type"].to_dict() == {
         "ons-c": "facility",  # a group at one point
-        "ons-p": "portfolio",  # a group without one
-        "ons-m": "portfolio",
+        "ons-p": "aggregate",  # a group without one
+        "ons-m": "aggregate",
         "ons-f1": "group",  # parts of one facility (shared CEG)
         "ons-f2": "group",
         "ons-i": "facility",

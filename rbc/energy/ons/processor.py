@@ -6,95 +6,34 @@ import pandas as pd
 from loguru import logger
 
 from rbc.config.schema import PublishConfig
-from rbc.coordinates.mappings import OPERATOR_METADATA
+from rbc.energy.ons.dataset import ONS_DATASET, SOURCE
 from rbc.energy.ons.mappings import (
+    CEG_COL,
     ENTITY_TYPES_TO_STAC,
     FUELS_TO_STAC,
     MEASUREMENT_TYPES_TO_STAC,
+    MODE_COL,
+    OPERATOR_INFO,
 )
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.stac.measurement import MeasurementTypeDefiner
 from rbc.energy.utils.temporal import to_utc
-from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
-SOURCE = "ons"
-
-# ONS columns
-META = OPERATOR_METADATA[SOURCE]
-CODE_COL = META["code_col"]
-MODE_COL = "cod_modalidadeoperacao"  # Operation mode, e.g. TIPO I, Conjunto de Usinas
-CEG_COL = "ceg"  # ANEEL's plant code, e.g. 'UHE.PH.AM.000190-2.01' ('-'/'ND' if none)
 CEG_PATTERN = r"[A-Z]{3}\.[A-Z]{2}\.[A-Z]{2}\.\d{6}-\d\.\d{2}"
-
-# Map: ONS's raw columns → the shared layout's (s. docs/data_sources.md, renamed on loading)
-ONS_COLUMNS = {
-    "din_instante": "timestamp",
-    "val_geracao": "value",
-    "nom_tipousina": "fuel_type",
-    "nom_tipocombustivel": "fuel_subtype",
-}
-
-# STAC Collection details for ONS, its license and our processing
-ONS_DATA_URL = "https://dados.ons.org.br/dataset/geracao-usina-2"
-ONS_DATASET = DatasetInfo(
-    sysop=SOURCE,
-    sysop_long="Operador Nacional do Sistema Elétrico (ONS)",
-    title="ONS (Brazil) {tres_verbose} generation per plant",
-    description=(
-        "{Tres_verbose} generation in MW (the hour's average, MWmed) of each power plant, "
-        "plant group ('Conjunto de Usinas') and group of small plants ('Pequenas Usinas') of "
-        "Brazil's National Interconnected System (SIN), as published by the Operador "
-        "Nacional do Sistema Elétrico (ONS) on its open data portal. Tipo III plants and "
-        "their groups hold ONS's generation forecasts, not measurements.\n\n"
-        "Licensed under CC-BY (version not stated), crediting ONS as the source "
-        f"({ONS_DATA_URL}). Not endorsed by ONS.\n\n"
-    ),
-    license="CC-BY",  # as ONS's notice names it: not an SPDX ID, which needs a version
-    license_url="http://opendefinition.org/od/2.1/pt-br/",
-    license_notice_url="https://dados.ons.org.br/dataset/geracao-usina-2#:~:text=Aviso,br",
-    providers=[
-        {
-            "name": "Operador Nacional do Sistema Elétrico (ONS)",
-            "roles": ["producer", "licensor"],
-            "url": "https://www.ons.org.br",
-        },
-        {
-            "name": "EnergyBench Association",
-            "roles": ["processor", "host"],
-            "url": "https://www.energybench.org",
-        },
-    ],
-    citation=(
-        "Operador Nacional do Sistema Elétrico (ONS), Brazil: generation per plant "
-        f"(Geração por Usina em Base Horária), {ONS_DATA_URL}. Processed and published "
-        "by the EnergyBench Association, https://www.energybench.org."
-    ),
-    lineage=(
-        "Processing into Icechunk repositories:\n"
-        "- Values: ONS's values ('val_geracao') are kept as reported, missing ones stay "
-        "missing.\n"
-        "- Times: converted from Brasília time (incl. DST until 2019) to UTC; the hour the "
-        "clocks repeated, which ONS reports in one row for two hours, is left out.\n\n"
-        "Processing into STAC metadata:\n"
-        "- Mappings: plant and fuel types, operating modes and IDs are mapped to the STAC "
-        "energy extension's fields.\n"
-        "- Locations: found by matching plant names to open plant databases (GEM, "
-        "osm-powerplants, OpenStreetMap)."
-    ),
-    values="{Tres_verbose} generation (MW)",
-    countries={"BR": "Brazil"},
-    continents=["South America"],
-    keywords=["Brazil", "ONS"],
-)
 
 
 class OnsProcessor(EnergyProcessor):
     """ONS data processor (s. `EnergyProcessor`).
 
-    ONS has no registry of its own: coordinate finding locates all its EGEs.
+    This processor implements the following abstract methods / hooks:
+    - ✘ _get_own_coordinates: ONS has no own location data, solely uses coordinate finding.
+    - ✔ _clean_file: Data checks (MODE_COL values).
+    - ✔ _prepare_for_zarr: Data reformatting (timestamps).
+    - ✔ _get_stac_fields: Metadata formatting.
+    - ✔ _get_own_ids: Include second type of ID (CEG).
 
     Attributes:
         fuel_def (FuelTypeDefiner): Definer for fuel-related energy STAC values.
@@ -104,8 +43,8 @@ class OnsProcessor(EnergyProcessor):
 
     DATASET = ONS_DATASET
     TZ = "America/Sao_Paulo"  # Brazil time (ONS reports local clock w DST until 2019)
-    COLUMNS = ONS_COLUMNS
-    EGE_COLUMNS = [CODE_COL, CEG_COL, MODE_COL, "fuel_type", "fuel_subtype"]
+    OPERATOR_INFO = OPERATOR_INFO
+    EXTRA_EGE_COLUMNS = [CEG_COL, MODE_COL]
     STAC_DEFAULTS = {  # s. docs/data_sources.md)
         "entity_type": "facility"
     }
@@ -255,19 +194,22 @@ class OnsProcessor(EnergyProcessor):
         active_periods: pd.Series,
         totals: pd.Series,
     ) -> pd.DataFrame:
-        """Give each EGE's ONS-specific STAC fields (the rest: s. `EnergyProcessor`).
+        """Give each EGE variant's ONS-specific STAC fields (the rest: s. `EnergyProcessor`).
 
-        - "entity_type": the mode's (s. ENTITY_TYPES_TO_STAC): "portfolio" for a group
-          of plants without a point (several sites), "group" for a single plant that is
-          part of a facility (s. `EntityTypeDefiner.find_groups`, by CEG or by name and
-          location), else "facility" (s. STAC_DEFAULTS)
-        - "facility_name": the facility such a part belongs to
-        - "fuel_type", "fuel_subtype", "hybrid_fuel_types": "nom_tipousina" and
+        - "entity_name": orig. "nom_usina" (s. `EnergyProcessor._prepare_for_stac`)
+        - "fuel_type"(s): orig. "nom_tipousina" and
           "nom_tipocombustivel" mapped to STAC's vocabulary (s. FUELS_TO_STAC)
-        - "measurement_type": the mode's (s. MEASUREMENT_TYPES_TO_STAC), e.g.
-          "forecast_output" for Tipo III plants and their groups
+        - "entity_type": based on orig. "cod_modalidadeoperacao" (s. ENTITY_TYPES_TO_STAC)
+            "aggregate" for a group of plants without a point (several sites),
+            "group" for a single plant that is part of a facility
+            (s. `EntityTypeDefiner.find_groups`, by CEG or by name and location),
+            "facility" in all other cases (s. STAC_DEFAULTS)
+        - "facility_name": based on orig. "nom_usina"
+        - "measurement_type": based on orig. "cod_modalidadeoperacao" (s. MEASUREMENT_TYPES
+            _TO_STAC), e.g. "forecast_output" for Tipo III plants and their groups
         - "ceg": ANEEL's code where ONS gives a valid one (for `_get_own_ids`)
-        ONS provides no operator, capacity or status, so these stay empty.
+        ONS provides no operator, capacity or status, so these stay empty. Entity type and
+        facility come from each EGE's latest variant (ONS never changes an EGE's mode).
 
         A CEG can be shared by several EGEs (e.g. Itaipu's 50 Hz and 60 Hz sides).
 
@@ -279,32 +221,35 @@ class OnsProcessor(EnergyProcessor):
             totals (pd.Series): Each EGE's total generation, by its ID.
 
         Returns:
-            pd.DataFrame: The fields above, indexed by EGE ID.
+            pd.DataFrame: The fields above, indexed by "id" and "since".
         """
-        # Trim dataframe down to the one row per EGE, keeping the newest
-        df_ege_sysop = df_ege_sysop.drop_duplicates(subset="id", keep="last")
-        fields_sysop = df_ege_sysop.set_index("id")[[CEG_COL, MODE_COL]]
+        # Trim dataframe down to one row per EGE variant (its file's first)
+        df_ege_variants = df_ege_sysop.drop_duplicates(subset=["id", "since"])
+        df_stac_fields = df_ege_variants.set_index(["id", "since"])[[CEG_COL, MODE_COL]]
+        ids = df_stac_fields.index.get_level_values("id")
 
         # --- ADD ENERGY FIELD(S): fuel_type, fuel_subtype, hybrid_fuel_types
-        fields_sysop = fields_sysop.join(self.fuel_def.map(df=df_ege_sysop))
-
-        # --- ADD ENERGY FIELD(S): measurement_type
-        fields_sysop["measurement_type"] = self.measurement_def.map(
-            values=fields_sysop[MODE_COL]
+        df_stac_fields = df_stac_fields.join(
+            self.fuel_def.map(df=df_ege_variants, by=("id", "since"))
         )
 
-        # Combine relevant content from both df_ege_* dfs into one "fields" df
-        ceg = fields_sysop[CEG_COL].astype("string")
-        fields_sysop[CEG_COL] = ceg.where(ceg.str.fullmatch(CEG_PATTERN, na=False))
-        df_ege = df_ege_locators.set_index("id").join(fields_sysop[[CEG_COL, MODE_COL]])
-        fields = fields_sysop.reindex(df_ege.index)  # also EGEs without values
+        # --- ADD ENERGY FIELD(S): measurement_type
+        df_stac_fields["measurement_type"] = self.measurement_def.map(
+            values=df_stac_fields[MODE_COL]
+        )
+
+        # Combine relevant content from both df_ege_* dfs into one "df_ege" (per EGE)
+        ceg = df_stac_fields[CEG_COL].astype("string")
+        df_stac_fields[CEG_COL] = ceg.where(ceg.str.fullmatch(CEG_PATTERN, na=False))
+        newest = df_stac_fields[[CEG_COL, MODE_COL]].groupby(level="id").tail(1)
+        df_ege = df_ege_locators.set_index("id").join(newest.droplevel("since"))
 
         # --- ADD ENERGY FIELD(S): entity_type, facility_name (where entity_type="group")
         # For logic: see data_sources.md & ons/mappings.py
         by_mode = self.entity_def.map(df_ege[MODE_COL])
         by_mode = by_mode.fillna(self.STAC_DEFAULTS["entity_type"])  # EGEs w/o values
-        located_portfolio_mask = (by_mode == "portfolio") & df_ege["lat"].notna()
-        fields["entity_type"] = by_mode.mask(located_portfolio_mask, "facility")
+        located_aggregate_mask = (by_mode == "aggregate") & df_ege["lat"].notna()
+        entity_type = by_mode.mask(located_aggregate_mask, "facility")
 
         # find "facilities" that are actually "group" (part of same fac) & the facility_name
         facilities = df_ege[by_mode == "facility"].reset_index()
@@ -314,18 +259,18 @@ class OnsProcessor(EnergyProcessor):
             active_periods=active_periods,
             totals=totals,
         )
-        ids = fields.index.to_series()
-        fields["entity_type"] = ids.map(groups["entity_type"]).fillna(
-            fields["entity_type"]
+        id_of = pd.Series(ids, index=df_stac_fields.index)
+        df_stac_fields["entity_type"] = id_of.map(groups["entity_type"]).fillna(
+            id_of.map(entity_type)
         )
-        fields["facility_name"] = ids.map(groups["facility_name"])
+        df_stac_fields["facility_name"] = id_of.map(groups["facility_name"])
         if len(groups):
             logger.info(
                 f"{len(groups)} EGEs are parts of {groups['facility_name'].nunique()} "
                 f"facilities: {sorted(groups['facility_name'].unique())}"
             )
 
-        return fields
+        return df_stac_fields
 
     def _get_own_ids(self, df_ege_locators: pd.DataFrame) -> dict[str, pd.Series]:
         """Give each EGE's ONS ID and, where valid, ANEEL's CEG (energy:entity_ids).

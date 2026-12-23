@@ -4,7 +4,8 @@
 import pandas as pd
 import pytest
 
-from rbc.energy.utils.stac.fuel import Fuel, FuelTypeDefiner
+from rbc.energy.utils.stac.fuel import CitedFuels, Fuel, FuelTypeDefiner
+from rbc.publish.providers import Link
 from rbc.utils.errors import DataStructureError
 
 
@@ -12,14 +13,20 @@ from rbc.utils.errors import DataStructureError
     "fuels, expected",
     [
         ([("coal", None)], ("coal", None, None)),
-        ([("hydro", "reservoir")], ("hydro", "reservoir", None)),
-        ([("gas", "lng"), ("gas", None)], ("gas", "lng", None)),
-        ([("gas", "lng"), ("gas", "lpg")], ("gas", None, None)),
-        ([("gas", "lng"), ("oil", "diesel")], ("hybrid", None, ["gas", "oil"])),
+        ([("hydro", "reservoir")], ("hydro", ["reservoir"], None)),
+        ([("gas", "lng"), ("gas", None)], ("gas", ["lng"], None)),
+        ([("gas", "lpg"), ("gas", "lng")], ("gas", ["lng", "lpg"], None)),
+        ([("coal", None), ("oil", None)], ("hybrid", None, ["coal", "oil"])),
+        (
+            [("gas", "lng"), ("oil", "diesel"), ("gas", None)],
+            ("hybrid", ["diesel", "lng"], ["gas", "oil"]),
+        ),
     ],
 )
 def test_combine(fuels: list[tuple], expected: tuple) -> None:
     """Happy path: one fuel type is the EGE's, several make a hybrid listing them.
+
+    The subtypes are all of its fuels' (also a hybrid's), none if none has one.
 
     Args:
         fuels (list[tuple]): An EGE's STAC (fuel_type, fuel_subtype) rows.
@@ -50,6 +57,13 @@ def test_fuel_outside_the_vocabulary_raises(
         Fuel(fuel_type, subtype)
 
 
+def test_cited_fuels_need_a_link() -> None:
+    """Failure path: a manually defined fuel without a source page raises on creation."""
+    with pytest.raises(ValueError, match="needs a link"):
+        CitedFuels(Fuel("coal"), links=[])
+
+
+CITED = [Link("GEM", title="Plant A", url="https://www.gem.wiki/A")]
 DEFINER = FuelTypeDefiner(
     fuels={
         ("Térmica", "Carbón"): Fuel("coal"),
@@ -57,7 +71,9 @@ DEFINER = FuelTypeDefiner(
         ("Eólica", None): Fuel("wind"),
         ("Solar", None): Fuel("solar", "pv"),
     },
-    fuels_per_ege={("Térmica", "Cogeneración"): {"op-1": Fuel("biomass", "chp")}},
+    fuels_per_ege={
+        ("Térmica", "Cogeneración"): {"op-1": CitedFuels(Fuel("biomass", "chp"), CITED)}
+    },
 )
 
 
@@ -71,6 +87,23 @@ def _rows(*rows: tuple[str, str, str | None]) -> pd.DataFrame:
         pd.DataFrame: The rows with "id", "fuel_type" and "fuel_subtype".
     """
     return pd.DataFrame(rows, columns=["id", "fuel_type", "fuel_subtype"])
+
+
+@pytest.mark.parametrize("per_ege", [False, True])
+def test_fuel_burning_several_makes_a_hybrid(per_ege: bool) -> None:
+    """Happy path: one reported fuel mapped to several STAC fuels (co-firing) = hybrid.
+
+    Same for a fuel mapped for all EGEs reporting it and one mapped for one EGE only.
+    """
+    hybrid = (Fuel("coal"), Fuel("gas"))
+    definer = (
+        FuelTypeDefiner({}, {("DUAL FUEL", None): {"op-1": CitedFuels(hybrid, CITED)}})
+        if per_ege
+        else FuelTypeDefiner({("DUAL FUEL", None): hybrid})
+    )
+    out = definer.map(_rows(("op-1", "DUAL FUEL", None)))
+    links = CITED if per_ege else None
+    assert out.loc["op-1"].tolist() == ["hybrid", None, ["coal", "gas"], links]
 
 
 def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
@@ -89,19 +122,27 @@ def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
     assert out.fillna("-").to_dict(orient="index") == {
         "op-1": {
             "fuel_type": "biomass",
-            "fuel_subtype": "chp",
+            "fuel_subtype": ["chp"],
             "hybrid_fuel_types": "-",
+            "fuel_links": CITED,
         },
-        "op-5": {"fuel_type": "coal", "fuel_subtype": "-", "hybrid_fuel_types": "-"},
+        "op-5": {
+            "fuel_type": "coal",
+            "fuel_subtype": "-",
+            "hybrid_fuel_types": "-",
+            "fuel_links": "-",
+        },
         "op-6": {
             "fuel_type": "hybrid",
-            "fuel_subtype": "-",
+            "fuel_subtype": ["diesel"],
             "hybrid_fuel_types": ["coal", "oil"],
+            "fuel_links": "-",
         },
         "op-7": {
             "fuel_type": "hybrid",
-            "fuel_subtype": "-",
+            "fuel_subtype": ["pv"],
             "hybrid_fuel_types": ["solar", "wind"],
+            "fuel_links": "-",
         },
     }
 

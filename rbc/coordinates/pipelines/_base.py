@@ -21,7 +21,6 @@ import country_converter as coco
 import pandas as pd
 from loguru import logger
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import (
     OFFICIAL_LOCATOR,
     OPERATOR_COLUMNS,
@@ -42,6 +41,7 @@ from rbc.coordinates.utils.fuel import classify_fueltype_match
 from rbc.coordinates.utils.tokenizer import NameTokenizer
 from rbc.coordinates.utils.values import is_missing, normalize_name, strip_str
 from rbc.energy.entsoe.mappings import ACTIVE_ZONES_METADATA
+from rbc.energy.utils.load import Run
 from rbc.utils.errors import MissingDataError
 
 # the operator's own coordinates take precedence over every matched locator's
@@ -96,7 +96,7 @@ class BasePipeline:
             ppdb_loc (PPMLocator | OSMPPLocator optional): Pre-built locator to reuse the
                 European PPM CSV or global OSMPP CSV. If None, CSV-based location is disabled.
             osm_loc (OverpassLocator, optional): Pre-built Overpass locator to reuse
-                (loads each country only once per run). If None, OSM contributes no
+                (loads each area only once per run). If None, OSM contributes no
                 candidates.
             region_reg (RegionRegistry, optional): Pre-built region registry to reuse
                 (reads the admin-1 data only once per run). If None, the region
@@ -142,6 +142,7 @@ class BasePipeline:
         self.fuel_sub_col = meta.get("fuel_sub_col")
         self.fuel_mapping = meta.get("fuel_mapping", {})
         self.region_col = meta.get("region_col")
+        self.region = meta.get("region")
 
         if self.name_col == "":
             raise ValueError(
@@ -480,10 +481,11 @@ class BasePipeline:
         """
         self._create_match_method_columns(df)
 
-        # build the country's OSM dataframe (the locator loads each country only once)
+        # build the area's OSM dataframe (the locator loads each area only once)
+        area_code = self._get_osm_area_code()
         osm_df = (
-            self.osm_loc.get_country_df(self.country_code)
-            if self.osm_loc is not None and self.country_code
+            self.osm_loc.get_area_df(area_code)
+            if self.osm_loc is not None and area_code
             else pd.DataFrame()
         )
 
@@ -856,6 +858,30 @@ class BasePipeline:
 
         df.at[idx, f"{candidate.locator}.match_score"] = match_score
         df.at[idx, f"{candidate.locator}.match_method"] = match_method
+
+    def _get_osm_area_code(self) -> str | None:
+        """Give the ISO code of the area to search OSM in: the operator's region, else country.
+
+        An operator whose grid is one region searches only there (e.g. AESO: "Alberta" ->
+        "CA-AB"), as its country's query may be too large to answer (e.g. "CA").
+
+        Returns:
+            str | None: The region's ISO 3166-2 code, else the country's ISO 3166-1 code
+                (None if unknown).
+        """
+        if self.region:
+            code = (
+                self.region_reg.iso_code(self.country, self.region)
+                if self.region_reg is not None
+                else None
+            )
+            if code is not None:
+                return code
+            logger.warning(
+                f"[{self.run.name}] No ISO 3166-2 code for region '{self.region}' "
+                f"({self.country}) - searching OSM in the whole country instead."
+            )
+        return self.country_code
 
     def _add_alt_names(self, df: pd.DataFrame, matcher: NameMatcher) -> None:
         """Add alternative names to matcher. Overwritable by child pipeline (i.e. entsoe).

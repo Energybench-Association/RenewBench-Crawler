@@ -4,12 +4,11 @@
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import cast
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pandas as pd
 import pytest
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.mappings import (
     OPERATOR_COLUMNS,
     OPERATOR_METADATA,
@@ -18,13 +17,15 @@ from rbc.coordinates.mappings import (
     SYSOP_FUEL_SUB_COL,
     SYSOP_NAME_COL,
     SYSOP_REGION_COL,
-    OperatorInfo,
 )
 from rbc.coordinates.match_schema import MatchCandidate
 from rbc.coordinates.pipelines._base import BasePipeline
 from rbc.coordinates.resources.gem import GEMLocator
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.resources.osmpp import OSMPPLocator
+from rbc.coordinates.resources.overpass import OverpassLocator
+from rbc.energy.utils.load import Run
+from rbc.energy.utils.mappings import OperatorInfo
 
 BASE_MODULE = "rbc.coordinates.pipelines._base"
 
@@ -403,6 +404,48 @@ class TestBasePipelineFuzzyMatch:
         kwargs = mock_matcher.call_args.kwargs
         assert kwargs["gem_df"] is gem_frame
         assert kwargs["ppdb_df"] is ppdb_frame
+
+    @pytest.mark.parametrize(
+        "sysop, region_code, has_registry, expected",
+        [
+            ("aeso", "CA-AB", True, "CA-AB"),  # grid is one region: search only there
+            ("aeso", None, True, "CA"),  # region without a code: whole country
+            ("aeso", "CA-AB", False, "CA"),  # no registry to convert: whole country
+            ("eia", "US-TX", True, "US"),  # operator without a region
+        ],
+    )
+    def test_osm_is_searched_in_the_operators_area(
+        self,
+        make_run: Callable[..., Run],
+        sysop: str,
+        region_code: str | None,
+        has_registry: bool,
+        expected: str,
+    ) -> None:
+        """Happy + failure paths: OSM is searched in the operator's region, else country.
+
+        Args:
+            make_run (Callable[..., Run]): Factory for runs (s. conftest).
+            sysop (str): The operator.
+            region_code (str | None): What the registry converts the region name to.
+            has_registry (bool): Whether the pipeline has a region registry.
+            expected (str): The area code the OSM locator must be asked for.
+        """
+        region_reg = SimpleNamespace(iso_code=lambda country, region: region_code)
+        osm_loc = SimpleNamespace(get_area_df=MagicMock(return_value=pd.DataFrame()))
+        pipeline = _DummyPipeline(
+            run=make_run(sysop),
+            output_dir=None,
+            gem_loc=None,
+            ppdb_loc=None,
+            osm_loc=cast(OverpassLocator, osm_loc),
+            region_reg=cast(RegionRegistry, region_reg) if has_registry else None,
+        )
+
+        with patch(f"{BASE_MODULE}.NameMatcher"):
+            pipeline._step_name_match(pd.DataFrame())
+
+        osm_loc.get_area_df.assert_called_once_with(expected)
 
     @pytest.mark.parametrize("via", ["name_exact", "name_fuzzy"])
     def test_match_method_names_the_approach(self, eia_run: Run, via: str) -> None:

@@ -16,7 +16,6 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from rbc.coordinates.load import Run, load_runs
 from rbc.coordinates.map import build_map
 from rbc.coordinates.mappings import OPERATOR_METADATA
 from rbc.coordinates.pipelines import (
@@ -24,6 +23,7 @@ from rbc.coordinates.pipelines import (
     build_shared_resources,
     make_pipeline,
 )
+from rbc.energy.utils.load import Run, load_runs
 
 
 def find_coordinates(

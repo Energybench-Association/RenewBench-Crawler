@@ -9,11 +9,11 @@ from typing import cast
 import pandas as pd
 import pytest
 
-from rbc.coordinates.load import Run
 from rbc.coordinates.pipelines.default import DefaultPipeline
 from rbc.coordinates.resources.gem import GEMLocator
 from rbc.coordinates.resources.osmpp import OSMPPLocator
 from rbc.coordinates.resources.overpass import OverpassLocator
+from rbc.energy.utils.load import Run
 
 
 # ----------------------------------
@@ -88,7 +88,7 @@ def eia_pipeline(
         osm_loc=cast(
             OverpassLocator,
             SimpleNamespace(
-                get_country_df=lambda country_code: pd.DataFrame(
+                get_area_df=lambda area_code: pd.DataFrame(
                     [
                         {
                             "Name": "Unrelated OSM Plant",

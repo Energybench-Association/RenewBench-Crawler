@@ -3,6 +3,8 @@
 Mappings of relevant ENTSO-E bidding zones (EIC codes) that return generation data per unit.
 """
 
+from rbc.energy.utils.mappings import OperatorInfo
+
 ACTIVE_ZONES_METADATA: dict[str, dict[str, int | str]] = {
     "10Y1001A1001A016": {
         "alpha2": "GB",
@@ -81,7 +83,7 @@ COLS_MAPPING = {
 
 
 # ---------------------------------------------------------------------------
-# Coordinate Finding Definitions (additions/overrides for OPERATOR_METADATA)
+# Coordinate Finding Definitions
 # ---------------------------------------------------------------------------
 # ======= FUEL TYPES =======
 FUELTYPE_CODE_MAPPINGS = {
@@ -478,3 +480,20 @@ EGE_NAME_TRANSLATIONS: dict[str, dict[str, str]] = {
         **SOUTH_SLAVIC_NAME_TRANSLATIONS,
     },
 }
+
+
+# ---------------------------------------------------------------------------
+# Operator Definition (OPERATOR_INFO, for coordinate finding & processing)
+# ---------------------------------------------------------------------------
+# ENTSO-E's raw data, as coordinate finding reads it (s. OperatorInfo)
+OPERATOR_INFO = OperatorInfo(
+    country="Europe",
+    name_col="time_series.mkt_psrtype.power_system_resources.name",
+    name_str_style="code",
+    name_mapping=EGE_NAME_TRANSLATIONS,
+    code_col="time_series.mkt_psrtype.power_system_resources.m_rid.value",
+    fuel_col="time_series.mkt_psrtype.psr_type",
+    fuel_mapping=FUELTYPE_CODE_MAPPINGS,
+    pipeline="entsoe",
+    name_matchable=True,
+)

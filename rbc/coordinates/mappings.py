@@ -1,41 +1,28 @@
 """Mappings used by the coordinate locator orchestrator.
 
-This module contains operator metadata with defining attributes for running the pipelines
-and other global parameters for coordinate finding. They are mainly used by the pipeline
-modules and utility helpers.
+This module collects the operators' metadata (each defined in its own
+`rbc/energy/<sysop>/mappings.py`) for running the pipelines, and holds other global
+parameters for coordinate finding. They are mainly used by the pipeline modules and
+utility helpers.
 """
 
-from typing import Literal, NotRequired, TypedDict
-
-from rbc.energy.cen.mappings import EGE_NAME_TRANSLATIONS as CEN_NAME_TRANSLATIONS
-from rbc.energy.cen.mappings import FUELTYPE_MAPPING as CEN_FUEL_MAPPINGS
-from rbc.energy.entsoe.mappings import EGE_NAME_TRANSLATIONS as ENTSOE_NAME_TRANSLATIONS
-from rbc.energy.entsoe.mappings import FUELTYPE_CODE_MAPPINGS as ENTSOE_FUEL_MAPPINGS
-from rbc.energy.ons.mappings import EGE_NAME_TRANSLATIONS as ONS_NAME_TRANSLATIONS
-from rbc.energy.ons.mappings import FUELTYPE_MAPPING as ONS_FUEL_MAPPINGS
-
+from rbc.energy.adme.mappings import OPERATOR_INFO as ADME_INFO
+from rbc.energy.aemo.mappings import OPERATOR_INFO as AEMO_INFO
+from rbc.energy.aeso.mappings import OPERATOR_INFO as AESO_INFO
+from rbc.energy.cen.mappings import OPERATOR_INFO as CEN_INFO
+from rbc.energy.eat.mappings import OPERATOR_INFO as EAT_INFO
+from rbc.energy.eia.mappings import OPERATOR_INFO as EIA_INFO
+from rbc.energy.entsoe.mappings import OPERATOR_INFO as ENTSOE_INFO
+from rbc.energy.epias.mappings import OPERATOR_INFO as EPIAS_INFO
+from rbc.energy.ieso.mappings import OPERATOR_INFO as IESO_INFO
+from rbc.energy.ons.mappings import OPERATOR_INFO as ONS_INFO
+from rbc.energy.rei.mappings import OPERATOR_INFO as REI_INFO
+from rbc.energy.taipower.mappings import OPERATOR_INFO as TAIPOWER_INFO
+from rbc.energy.utils.mappings import OperatorInfo
 
 # ---------------------------------------------------------------------------
 # Systems Operator Definitions (energy sources)
 # ---------------------------------------------------------------------------
-class OperatorInfo(TypedDict):
-    """Define parameters describing operator info, with typesetting and which are required."""
-
-    name_matchable: bool  # whether name_col identifies single EGEs, so matching can run
-    country: str
-    name_col: str
-    name_str_style: NotRequired[Literal["real", "code"]]  # fuzzy matching strategy
-    # "real" = spaced real place names -> exact match
-    # "code" = special-char-divided code-like names -> partial match (lower fuzzy threshold)
-    name_mapping: NotRequired[dict[str, str] | dict[str, dict[str, str]]]
-    code_col: NotRequired[str]
-    fuel_col: NotRequired[str]
-    fuel_sub_col: NotRequired[str]  # extra fueltype information for refinement
-    fuel_mapping: NotRequired[dict[str, str]]
-    region_col: NotRequired[str]  # region specs for verifying locations
-    pipeline: NotRequired[str]
-
-
 # Definitions of column names only
 SYSOP_NAME_COL = "sysop.name"
 SYSOP_CODE_COL = "sysop.code"
@@ -56,94 +43,20 @@ OPERATOR_COLUMNS: dict[str, str] = {
     "region_col": SYSOP_REGION_COL,
 }
 
-# Map: Operator name → defining details for location finding (e.g. data column names)
+# Map: Sysop name → its metadata (defining details) for location finding (e.g. column names)
 OPERATOR_METADATA: dict[str, OperatorInfo] = {
-    "adme": OperatorInfo(  # todo: check if other name_str_style def required
-        country="Uruguay",
-        name_col="",  # double-column format, no clear name
-        name_matchable=True,
-    ),
-    "aemo": OperatorInfo(
-        country="Australia",
-        name_col="unit_code",
-        fuel_col="unit_fueltech_id",
-        name_matchable=False,  # its generation data already carries lat/lon per EGE
-    ),
-    "aeso": OperatorInfo(  # todo: check if other name_str_style def required
-        country="Canada",
-        name_col="Asset Name",
-        fuel_col="Fuel Type",
-        name_matchable=True,
-    ),
-    "cen": OperatorInfo(
-        country="Chile",
-        name_col="central",
-        name_str_style="real",
-        name_mapping=CEN_NAME_TRANSLATIONS,
-        fuel_col="tipo_tecnologia",
-        fuel_sub_col="subtipo_tecnologia",
-        fuel_mapping=CEN_FUEL_MAPPINGS,
-        code_col="id_central",
-        name_matchable=True,
-    ),
-    "eat": OperatorInfo(  # todo: check if other name_str_style def required
-        country="New Zealand",
-        name_col="gen_code",
-        fuel_col="fuel_code",
-        name_matchable=True,
-    ),
-    "eia": OperatorInfo(
-        country="United States",
-        name_col="respondent-name",
-        code_col="respondent",
-        fuel_col="fueltype",
-        name_matchable=False,  # a respondent is the operating company, not an EGE
-    ),
-    "entsoe": OperatorInfo(
-        country="Europe",
-        name_col="time_series.mkt_psrtype.power_system_resources.name",
-        name_str_style="code",
-        name_mapping=ENTSOE_NAME_TRANSLATIONS,
-        code_col="time_series.mkt_psrtype.power_system_resources.m_rid.value",
-        fuel_col="time_series.mkt_psrtype.psr_type",
-        fuel_mapping=ENTSOE_FUEL_MAPPINGS,
-        pipeline="entsoe",
-        name_matchable=True,
-    ),
-    "epias": OperatorInfo(  # todo: check if other name_str_style def required
-        country="Türkiye",
-        name_col="powerPlantName",
-        name_matchable=True,
-    ),
-    "ieso": OperatorInfo(
-        country="Canada",
-        name_col="Generator",
-        fuel_col="Fuel Type",
-        name_matchable=True,  # its Ontario Energy Map covers only part of the EGEs
-    ),
-    "ons": OperatorInfo(
-        country="Brazil",
-        name_col="nom_usina",
-        name_str_style="real",
-        name_mapping=ONS_NAME_TRANSLATIONS,
-        code_col="id_ons",
-        fuel_col="nom_tipousina",
-        fuel_sub_col="nom_tipocombustivel",
-        fuel_mapping=ONS_FUEL_MAPPINGS,
-        region_col="nom_estado",
-        name_matchable=True,
-    ),
-    "rei": OperatorInfo(
-        country="Japan",
-        name_col="",
-        name_matchable=False,  # reported per prefecture, never per EGE
-    ),
-    "taipower": OperatorInfo(  # todo: check if other name_str_style def required
-        country="Taiwan",
-        name_col="name",
-        fuel_col="fueltype",
-        name_matchable=True,
-    ),
+    "adme": ADME_INFO,
+    "aemo": AEMO_INFO,
+    "aeso": AESO_INFO,
+    "cen": CEN_INFO,
+    "eat": EAT_INFO,
+    "eia": EIA_INFO,
+    "entsoe": ENTSOE_INFO,
+    "epias": EPIAS_INFO,
+    "ieso": IESO_INFO,
+    "ons": ONS_INFO,
+    "rei": REI_INFO,
+    "taipower": TAIPOWER_INFO,
 }
 
 # ---------------------------------------------------------------------------

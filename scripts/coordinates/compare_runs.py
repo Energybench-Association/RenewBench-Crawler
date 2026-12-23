@@ -11,7 +11,6 @@ Run after every matching change so each step's effect is visible in isolation:
 """
 
 from argparse import ArgumentParser, Namespace
-from math import asin, cos, radians, sin, sqrt
 from pathlib import Path
 from typing import cast
 
@@ -20,6 +19,7 @@ import pandas as pd
 from rbc.config.loader import load_config
 from rbc.coordinates.mappings import OPERATOR_COLUMNS, OPERATOR_METADATA
 from rbc.coordinates.utils.values import strip_str
+from rbc.energy.utils.spatial import get_distance_km
 
 UNMATCHED = "unmatched"
 
@@ -261,10 +261,7 @@ def compare_coordinates(
         by_distance = sorted(
             candidates,
             key=lambda k: (
-                _distance(
-                    *(candidates[k][0][c] for c in ("lat", "lon")),
-                    *(candidates[k][1][c] for c in ("lat", "lon")),
-                )
+                get_distance_km(_point(candidates[k][0]), _point(candidates[k][1]))
                 or -1.0
             ),
             reverse=True,
@@ -278,7 +275,7 @@ def compare_coordinates(
 
         for key in by_distance:
             was, now = candidates[key]
-            moved = _distance(was["lat"], was["lon"], now["lat"], now["lon"])
+            moved = get_distance_km(_point(was), _point(now))
             target_fuel = after_rows.loc[key].get(sysop_fuel) if sysop_fuel else None
             header = f"    {key}"
             if target_fuel is not None and not pd.isna(target_fuel):
@@ -427,6 +424,18 @@ def _methods(df: pd.DataFrame) -> pd.Series:
     )  # upgrade pre-rename values (s. LEGACY_METHODS)
 
 
+def _point(candidate: dict[str, object]) -> tuple[float | None, float | None]:
+    """Give a matched candidate's point, for `get_distance_km`.
+
+    Args:
+        candidate (dict[str, object]): The candidate (s. `_matched_candidate`).
+
+    Returns:
+        tuple[float | None, float | None]: Its (lat, lon), missing where it has none.
+    """
+    return cast(float | None, candidate["lat"]), cast(float | None, candidate["lon"])
+
+
 def _matched_candidate(row: pd.Series, match_method: str) -> dict[str, object]:
     """Pull the winning candidate's details out of its `<locator>.*` columns.
 
@@ -505,30 +514,6 @@ def _describe_details(candidate: dict[str, object]) -> str:
         if level is not None and not pd.isna(level):
             parts.append(f"({level})")
     return " ".join(parts).rstrip(",")
-
-
-def _distance(lat1: object, lon1: object, lat2: object, lon2: object) -> float | None:
-    """Great-circle distance between two matched coordinates in km, if both are present.
-
-    Args:
-        lat1 (object): Latitude of the earlier run's match.
-        lon1 (object): Longitude of the earlier run's match.
-        lat2 (object): Latitude of the later run's match.
-        lon2 (object): Longitude of the later run's match.
-
-    Returns:
-        float | None: Distance in km, or None if either coordinate pair is missing.
-    """
-    values = [lat1, lon1, lat2, lon2]
-    if any(v is None or pd.isna(v) for v in values):
-        return None
-
-    phi1, lam1, phi2, lam2 = (radians(cast(float, v)) for v in values)
-    haversine = (
-        sin((phi2 - phi1) / 2) ** 2
-        + cos(phi1) * cos(phi2) * sin((lam2 - lam1) / 2) ** 2
-    )
-    return 2 * 6371.0 * asin(sqrt(haversine))
 
 
 if __name__ == "__main__":

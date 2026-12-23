@@ -13,7 +13,7 @@ RenewBench-Crawler package.
 | **Europe**               | ENTSO-e  | downloader &check;                      | hourly/higher; per plant | API token         | [TP](https://transparency.entsoe.eu/), [API guide](https://transparencyplatform.zendesk.com/hc/en-us/sections/12783116987028-Restful-API-integration-guide),<br> [API how-to](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188-How-to-get-security-token)                                     |
 | **Turkey**               | EPIAS    | downloader &check;                      | hourly; per plant        | Login credentials | [TP](https://seffaflik.epias.com.tr/home), [Docs](https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html),<br> [Registration form](https://kayit.epias.com.tr/epias-transparency-platform-registration-form)                                                                                       |
 | **USA**                  | EIA      | downloader &check;                      | hourly; per company      | API token         | [API browser](https://www.eia.gov/opendata/browser/), [API docs](https://www.eia.gov/opendata/documentation.php),<br> [API registration form](https://www.eia.gov/opendata/register.php)                                                                                                                               |
-| **Canada<br> (Alberta)** | AESO     | downloader &check;                      | hourly/5 min; per plant  | `box` API token   | [Website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/), [Data hosting](https://aeso.app.box.com/s/qofgn9axnnw6uq3ip1goiq2ngb11txe5/folder/196731538687), <br> [API how-to](https://developer.box.com/guides/authentication/tokens/developer-tokens) (s. details!) |
+| **Canada<br> (Alberta)** | AESO     | downloader &check;<br>processor &check; | hourly/5 min; per plant  | `box` API token   | [Website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/), [Data hosting](https://aeso.app.box.com/s/qofgn9axnnw6uq3ip1goiq2ngb11txe5/folder/196731538687), <br> [API how-to](https://developer.box.com/guides/authentication/tokens/developer-tokens) (s. details!) |
 | **Canada<br> (Ontario)** | IESO     | downloader &check;                      | hourly; per plant        | public            | [Website](https://www.ieso.ca/power-data/data-directory)                                                                                                                                                                                                                                                               |
 | **Chile**                | CEN      | downloader &check;<br>processor &check; | hourly; per plant        | API token         | [Website](https://www.coordinador.cl/reportes-y-estadisticas/#Estadisticas), [API site](https://portal.api.coordinador.cl/documentacion?service=sipubv2), <br> [API usage docs](https://cartas.coordinador.cl/download_anexos/66c7447c35635715c87c4271/0)                                                              |
 | **Brazil**               | ONS      | downloader &check;<br>processor &check; | hourly; per plant        | public            | [Website](https://dados.ons.org.br/dataset/geracao-usina-2), Data hosting on AWS S3                                                                                                                                                                                                                                    |
@@ -32,6 +32,12 @@ RenewBench-Crawler package.
 - Platform: [ENTSO-e Transparency Platform](https://transparency.entsoe.eu/)
 - Docs: [RESTful API integration guide](https://transparencyplatform.zendesk.com/hc/en-us/sections/12783116987028-Restful-API-integration-guide)
 - Requirements: personal API token ([how to get a token](https://transparencyplatform.zendesk.com/hc/en-us/articles/12845911031188-How-to-get-security-token))
+- License: **unclear**, no open license for this data. ENTSO-E's
+  [list of data for free re-use](https://transparencyplatform.zendesk.com/hc/en-us/article_attachments/40921869379729)
+  (CC BY 4.0, version of 2023-10-18) doesn't include generation per unit (Article 16.1.a).
+  The [terms of use](https://transparencyplatform.zendesk.com/hc/en-us/articles/40921911218961-Legal-Terms-and-Conditions)
+  (§3.1) require naming the platform as the source, and the prior agreement of the data's
+  primary owner where its copyright or related right could be prejudiced.
 
 **Download & data structure**
 - Spatial resolution: per generation unit (plant) in each bidding zone
@@ -78,6 +84,9 @@ RenewBench-Crawler package.
 - Platform: [EPIAS Transparency Platform](https://seffaflik.epias.com.tr/home)
 - Docs: [Technical documentation](https://seffaflik.epias.com.tr/electricity-service/technical/en/index.html)
 - Requirements: personal username/password ([registration form](https://kayit.epias.com.tr/epias-transparency-platform-registration-form))
+- License: reproduction and use allowed if the source is cited (no named license; footer of
+  the [platform](https://seffaflik.epias.com.tr/home)). Modification and redistribution
+  aren't mentioned.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -107,6 +116,10 @@ RenewBench-Crawler package.
 - Platform: [EIA API browser](https://www.eia.gov/opendata/browser/)
 - Docs: [EIA API documentation](https://www.eia.gov/opendata/documentation.php)
 - Requirements: personal API token ([registration form](https://www.eia.gov/opendata/register.php))
+- License: [public domain](https://www.eia.gov/about/copyrights_reuse.php), with an
+  acknowledgment including the publication date. The
+  [API terms](https://www.eia.gov/opendata/terms-of-service.php) forbid presenting modified
+  content as EIA's, or using its name or logo as an endorsement.
 
 **Download & data structure**
 - Spatial resolution: per respondent (company)
@@ -147,6 +160,12 @@ RenewBench-Crawler package.
      Box` and save.
      - Under `Developer Token`: click the `Generate Developer Token` button or directly
        copy the existing token. This is your API token!
+- Location data: AESO's [Connection Project Map](https://www.aeso.ca/grid/transmission-projects/connection-project-reporting/)
+  has an "Existing Generation" layer: one point per generating unit, with its asset's ID
+  (= `Asset Short Name`) and pool participant, public as an ArcGIS feature layer.
+- License: non-commercial, personal or educational use, "provided that the material is
+  not modified" ([terms of use](https://www.aeso.ca/legal/)).
+  Written permission for re-use with changes received on 2026-11-30.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -182,13 +201,63 @@ RenewBench-Crawler package.
 
   `Region` - AESO region the asset is located in
 
+**Processing** (`python -m scripts.energy.aeso_process`, s. [usage guide](guide_usage.md))
+
+General:
+- Access: none needed (the box token is only for downloading).
+- Coordinates: taken from AESO's location data first (s. Access), by asset ID. An asset
+  whose units lie more than 1 km apart (e.g. BOW1, the Bow River hydro plants) still counts
+  as located by it (its units' mean point, so it isn't matched), and its STAC geometry is
+  its sites (a MultiPoint). Assets not in the location data (retired ones,
+  e.g. Sundance #1-5) are left to [coordinate finding](coordinate_finding.md).
+  Every asset's region is Alberta (AESO's own `Region` is an AESO planning region), except
+  for one point outside it (Fort Nelson in BC is on AESO's grid).
+- Names: `Asset Name` without its leading code (`AFG1 APF Athabasca` → `APF Athabasca`),
+  for name matching and STAC.
+- Mappings ([`rbc/energy/aeso/mappings.py`](../rbc/energy/aeso/mappings.py)):
+  - fuel: `Fuel Type`/`Sub Fuel Type` to `FUELS_TO_STAC`; `DUAL FUEL` (coal units
+    co-firing gas) and `OTHER/Oil/Gas` are hybrids. `OTHER/Composite` names no fuel, so
+    its asset's own is listed there with its source pages (Swan Hills Geothermal: a gas
+    and a geothermal unit, so a hybrid too).
+
+Columns:
+- IDs: `aeso-<Asset Short Name>`, e.g. `aeso-afg1`.
+- Values: `Volume` as reported (the interval's average in MW, so hourly and 5-min values
+  are alike); a storage asset's charging is negative.
+- Time: `Date (MST)` is Mountain Standard Time all year (UTC-7), so it is converted to
+  UTC directly, without DST gaps or repeats. Each file is one local month (`Date (MPT)`,
+  the local clock incl. DST, `America/Edmonton`), checked against `Date (MST)`.
+
 **STAC**
 
+General:
+- `license`: `'proprietary'`, linking AESO's terms of use (s. Access); the Collections'
+  description names AESO's copyright notice, those terms and its written permission for
+  re-use (s. License).
+- `providers`: AESO, the source of the Item's location and EnergyBench. The location is
+  from AESO's map (s. Access), a [coordinate finding](coordinate_finding.md) source, or
+  Natural Earth where only the province is known. The Collections list all of their
+  Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there, and the pages stating a fuel listed in
+  `FUELS_PER_EGE_TO_STAC`.
+
+Energy extension:
 - `measurement_type`: `'gross_output'`
   -  According to [their website](https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/):
     "\[...\] this data is not the same as settlement meter data.
     This data generally represents what was generated at the unit, not necessarily
     what is delivered to the AESO grid."
+- `entity_type`: `'facility'` (an asset); `'portfolio'` for an asset on several sites (s.
+  Coordinates); `'group'` for assets that are parts of one plant (e.g. `Sundance #1` to
+  `#6`, by name and location).
+- `operator`: the location data's pool participant (today's, only for assets it lists).
+- `fuel_type`/`fuel_subtype`: using defined mapping
+- `generation_capacity` (or `storage_power` for storage): `Maximum Capability`.
+- `status`: AESO provides none.
+
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status`
+of an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-01`.
 
 </details>
 
@@ -200,6 +269,10 @@ RenewBench-Crawler package.
 - Website: [IESO power data](https://www.ieso.ca/power-data/data-directory), [IESO supply overview](https://www.ieso.ca/Power-Data/Supply-Overview/Transmission-Connected-Generation)
 - Map: [Ontario's Electricity System](https://www.ieso.ca/localcontent/ontarioenergymap/index.html)
 - Requirements: public, no authentication needed
+- License: **restricted**. The [terms of use](https://www.ieso.ca/Terms-of-Use) grant a
+  limited, non-sublicensable and non-transferable license to use and reproduce the content,
+  with IESO's copyright notice on all reproductions. Anything else (modification and
+  redistribution aren't mentioned) needs IESO's prior written permission.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -307,18 +380,15 @@ RenewBench-Crawler package.
 **Processing** (`python -m scripts.energy.cen_process`, s. [usage guide](guide_usage.md))
 
 General:
-- Access: an API token is required to access the CEN plant registry for location finding.
-- Coordinates: taken from CEN's plant registry first. A plant whose registry name differs
-  from CEN's `central`, or whose registry point lies outside its own registry region, is
+- Access: an API token is required to access CEN's location data.
+- Coordinates: taken from CEN's location data first. A plant whose name there differs
+  from CEN's `central`, or whose point lies outside the region given there, is
   left to [coordinate finding](coordinate_finding.md).
-- Translations: Spanish to English for fuel types, status definition and names (for name
-  matching).
+- Translations: Spanish to English for fuel types and names (for name matching).
 - Mappings ([`rbc/energy/cen/mappings.py`](../rbc/energy/cen/mappings.py)):
-  - status: square bracket terms in `central` and `estado` to `STATUSES_TO_STAC`.
-    A square bracket term in `central` (e.g. `[NO_MOSTRAR]`) is the EGE's true status and
-    overrides `estado`.
   - fuel: `tipo_tecnologia`/`subtipo_tecnologia` to `FUELS_TO_STAC`; cogeneration
-    (`Térmica/Cogeneración`) names no fuel, so each such plant's own is listed there.
+    (`Térmica/Cogeneración`) names no fuel, so each such plant's own is listed there with
+    its source pages.
 
 Columns:
 - IDs: `cen-<id_central>`, or `cen-<central>` (lowercase, dashes) for a plant without one.
@@ -346,6 +416,13 @@ Columns:
 General:
 - `license`: `'proprietary'`, linking CEN's terms of use (s. Access); the Collections'
   description states "academic, non-commercial use".
+- `providers`: CEN, the source of the Item's location and EnergyBench. The location is
+  from CEN's `centrales` endpoint, a [coordinate finding](coordinate_finding.md) source,
+  or Natural Earth where only the region or country is known. The Collections list all of
+  their Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there, and the pages stating a fuel listed in
+  `FUELS_PER_EGE_TO_STAC`.
 - `processing:lineage`: the changes made to CEN's data (s. Processing); on the
   EnergyBench provider and repeated at the end of the description.
 - `processing:software`: the project's name and version from `pyproject.toml`, with the git commit (e.g.
@@ -362,7 +439,14 @@ Energy extension:
     operating configurations (`id_opreal`, e.g. one per unit combination and fuel mode),
     which run at the same time, so the processor sums them per plant and hour.
 - `fuel_type`/`fuel_subtype`: using defined mapping.
-- `status`: using defined mapping.
+- `status`: not given, as CEN's generation data has no column for it. The square bracket
+  term in some names (e.g. `[NO_MOSTRAR]`) isn't interpreted, only removed from the name.
+  Similarly, the `estado` ("status") column from the CEN location API endpoint (coordinate
+  finding source) is not used, as that only defines the status at the time of the request
+  (e.g. in the year 2026).
+
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status` of
+an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-DD`.
 
 </details>
 
@@ -411,7 +495,7 @@ Energy extension:
 **Processing** (`python -m scripts.energy.ons_process`, s. [usage guide](guide_usage.md))
 
 General:
-- Coordinates: ONS has no plant registry, so all EGEs go through
+- Coordinates: ONS has no location data of its own, so all EGEs go through
   [coordinate finding](coordinate_finding.md).
 - Translations: Portuguese to English of fuel types and name words (for name matching).
 - Mappings ([`rbc/energy/ons/mappings.py`](../rbc/energy/ons/mappings.py)):
@@ -444,6 +528,11 @@ General:
   version (so not an SPDX ID). The Collections link the license
   ONS links (the [Open Definition 2.1](http://opendefinition.org/od/2.1/pt-br/)) and the
   [notice itself](https://dados.ons.org.br/dataset/geracao-usina-2#:~:text=Aviso,br).
+- `providers`: ONS, the source of the Item's location and EnergyBench. The location is
+  from a [coordinate finding](coordinate_finding.md) source, or Natural Earth where only
+  the region or country is known. The Collections list all of their Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there.
 - `processing:lineage`: the changes made to ONS's data as required per CC-BY (on
   the EnergyBench provider and repeated at the end of the description).
 - `processing:software`: the project's name and version from `pyproject.toml`, with the git commit (e.g.
@@ -477,7 +566,8 @@ Energy extension:
       (micro and mini distributed generation, i.e. small distributed PV, grouped per area).
       It is unclear how these get their values.
 - `entity_type`:
-  - `'portfolio'` for single EGEs never; for EGE groups per default.
+  - `'aggregate'` for single EGEs never; for EGE groups per default (assets reported
+    together, without an owner in common known, so not a `'portfolio'`).
   - `'facility'` for single EGEs per default; for EGE groups if a single location was found
     for it.
   - `'group'` (with `energy:facility_name`) for single EGEs that belong to one facility
@@ -498,6 +588,9 @@ Energy extension:
       for Belo Monte / Pimental).
 - `fuel_type`/`fuel_subtype`: using defined mapping.
 
+Changes in `entity_name`, `fuel_type`, `fuel_subtype`, `hybrid_fuel_types` and `status` of
+an EGE create a new EGE variant and thereby a new STAC Item with the suffix `__YYYY-MM-01`.
+
 </details>
 
 
@@ -508,6 +601,11 @@ Energy extension:
 - Website: [ADME Website](https://www.adme.com.uy/controlpanel.php), generation data hosting
   [archive (= "old")](https://www.adme.com.uy/gpf_historico.php) and [current (= "new")](https://www.adme.com.uy/panelControl/gpf.php)
 - Requirements: public, no authentication needed
+- License: probably the Licencia de Datos Abiertos – Uruguay, which allows any use including
+  adaptation and redistribution if the provider, license, dataset and changes are named.
+  [ADME publishes its open data](https://www.adme.com.uy/datosabiertos.html) under
+  [Decreto 54/017](https://www.impo.com.uy/bases/decretos/54-2017), whose Annex I (§4) holds
+  this license, but names no license itself.
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -543,7 +641,12 @@ Energy extension:
   1. Create account for the OpenElectricity platform via the [sign-up](https://platform.openelectricity.org.au/sign-up)
   2. Go to Dashboard > API Keys > "+ Create New Key". This is your API token.
 - Limits: for 5-min data, max 8 days at once; for hourly data, max 32 days at once
-- License: [CC BY-NC 4.0](https://docs.openelectricity.org.au/api-reference/overview#data-licence)
+- License: **restricted**. [CC BY-NC 4.0](https://platform.openelectricity.org.au/license),
+  but the [terms of service](https://platform.openelectricity.org.au/terms) (§4, version of
+  2026-10-11) also forbid bulk redistribution and the training or evaluation of machine
+  learning models, except with an Enterprise plan or a written agreement. AEMO itself
+  [permits any use](https://www.aemo.com.au/privacy-and-legal-notices/copyright-permissions)
+  of its own material with attribution.
 
 **Download & data structure**
 - Spatial resolution: per generation unit (plant)
@@ -627,6 +730,8 @@ Energy extension:
 **Access**
 - Website: [EA Te-Mana-Hiko power data](https://www.ea.govt.nz/data-and-insights/datasets/wholesale/generation/generation-output/)
 - Requirements: public, no authentication needed
+- License: [CC BY 4.0](https://www.ea.govt.nz/copyright-disclaimer-transparency/), crediting
+  the Electricity Authority
 
 **Download & data structure**
 - Spatial resolution: per plant
@@ -676,6 +781,9 @@ Energy extension:
   "You can use the downloaded figures and data freely.
   However, when citing, please use the credit notation in the following form: [...]"
 
+  Modification and redistribution aren't mentioned, nor are the terms of the original data
+  (from Japan's TSOs and OCCTO). The website's footer reserves all rights.
+
 **Download & data structure**
 - Spatial resolution: per [region](https://github.com/EnergyBench-Association/RenewBench-Crawler/blob/main/rbc/energy/rei/downloader.py#L28)
   (!)
@@ -710,6 +818,10 @@ Energy extension:
 - JSON endpoint: [Generation data](https://www.taipower.com.tw/d006/loadGraph/loadGraph/data/genary_eng.json)
 - Example parser: [electricitymaps Taipower parser](https://github.com/electricitymaps/electricitymaps-contrib/blob/master/electricitymap/contrib/parsers/TAIPOWER.py)
 - Requirements: public, no authentication needed
+- License: [Open Government Data License 1.0](https://data.gov.tw/en/license) (any use with
+  attribution, compatible with CC BY 4.0) for the live data's
+  [data.gov.tw version](https://data.gov.tw/dataset/8931). The terms of the JSON endpoint
+  above, on Taipower's own website, are unchecked.
 
 **Download & data structure**
 - Spatial resolution: per plant

@@ -17,7 +17,8 @@ from rbc.config.loader import (
     parse_release,
 )
 from rbc.config.schema import CoordinatesConfig, PublishConfig
-from rbc.energy.ons.processor import SOURCE, OnsProcessor
+from rbc.energy.ons.dataset import SOURCE
+from rbc.energy.ons.processor import OnsProcessor
 from rbc.utils.logs import setup_logging
 
 

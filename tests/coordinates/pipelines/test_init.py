@@ -9,7 +9,6 @@ from unittest.mock import MagicMock
 import pytest
 
 from rbc.coordinates import pipelines
-from rbc.coordinates.load import Run
 from rbc.coordinates.pipelines import build_shared_resources, make_pipeline
 from rbc.coordinates.pipelines.default import DefaultPipeline
 from rbc.coordinates.pipelines.entsoe import EntsoePipeline
@@ -19,6 +18,7 @@ from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.coordinates.resources.osmpp import OSMPPLocator
 from rbc.coordinates.resources.overpass import OverpassLocator
 from rbc.coordinates.resources.ppm import PPMLocator
+from rbc.energy.utils.load import Run
 
 
 # ----------------------------------

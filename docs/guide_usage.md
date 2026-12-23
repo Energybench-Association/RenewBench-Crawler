@@ -71,8 +71,11 @@ performs the following steps:
    raw directory, e.g. `1h` or `15min`) gets its own repository,
    `energy/<source>/<resolution>/repository`, with the resolution as an ISO 8601 duration
    (e.g. `PT1H`, `PT15M`) and a time axis at that step.
-4. **STAC Catalog**: describes the release as a STAC Collection with one Item per EGE,
-   defining the source's fuel types and statuses as per the
+4. **STAC Catalog**: describes the release as a STAC Collection with one Item per EGE
+   variant (a new variant is created at every name, fuel or status change; variants are
+   linked via `prev`/`next`). Credits the sources an Item uses as `providers` (e.g. GEM
+   for a location) and links their exact pages (`via`). Defines the EGE's fuel types,
+   statuses and other metadata in line with the
    [energy extension](https://github.com/EnergyBench-Association/stac-extension-energy),
    then validates and publishes the records (via the route set in the publishing config).
 
@@ -189,3 +192,16 @@ current one.
 | Rows a processor keeps out of the data for review (s. the source in the [data sources catalog](data_sources.md))   | `<dst_dir_proc>/review/` (only if there are any)                                                                                                                            |
 | Coordinate finding results and map                                                                                 | `<dst_dir_proc>/coordinates/`                                                                                                                                               |
 | Logs                                                                                                               | `<dst_dir_proc>/logs/`                                                                                                                                                      |
+
+### Comparing releases
+
+To see how a change impacted a system operator's processed metadata, a script is available
+to compare the STAC records of two of its releases:
+```commandline
+python -m scripts.energy.compare_releases -s <source> -b <earlier release> -a <later release>
+```
+
+Per resolution, it lists every field that changed, with the number of Items affected and
+examples. New Items are listed separately, with the reason they were split off (e.g. a new
+name). The release itself, what differs on every run (creation time, snapshot, code version)
+and fields that only repeat others (e.g. an Item's title) don't count as changes.

@@ -191,7 +191,8 @@ Optional arguments are:
   (apart from the processors' `coordinates` folder in the `dst_dir_proc`).
 - `--update`: Download fresh copies of every resource in the `resources_dir` (PPM's and
   osm-powerplants' CSVs, GEM's fallback trackers, the EIC registry, Natural Earth registry)
-  and re-query the overpass API once per country.
+  and re-query the overpass API once per country (or region, for region-specific operators
+  such as AESO or IESO).
 
 A successful run returns several new files:
 - a `coordinates_....csv` with the matched coordinates
@@ -239,3 +240,6 @@ community decides. Therefore, a script is included to automatically update the
 ```bash
 $ python -m scripts.coordinates.update_osm_relation_ids
 ```
+
+Operators that only cover one region (e.g. AESO) are queried solely by by their region's
+ISO 3166-2 code.

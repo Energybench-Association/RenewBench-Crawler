@@ -1,5 +1,5 @@
 # tests/energy/cen/test_processor.py
-"""Tests for the CEN processor: CEN's own registry coordinates and the processing run."""
+"""Tests for the CEN processor: CEN's own official coordinates and the processing run."""
 
 import json
 from collections.abc import Callable
@@ -15,20 +15,20 @@ import xarray as xr
 from shapely.geometry import Polygon
 
 from rbc.config.schema import PublishConfig, PublishLsdf, PublishS3
+from rbc.coordinates.mappings import SYSOP_NAME_COL
 from rbc.coordinates.pipelines import SharedResources
 from rbc.coordinates.resources.natural_earth import RegionRegistry
 from rbc.energy.cen import processor
-from rbc.energy.cen.processor import (
-    CODE_COL,
-    NAME_COL,
-    REGISTRY_RENAMES,
-    CenProcessor,
-)
+from rbc.energy.cen.mappings import CONFIG_COL, OPERATOR_INFO
+from rbc.energy.cen.processor import LOCATION_DATA_COLUMNS, CenProcessor
 from rbc.energy.utils import processing
 from rbc.energy.utils.temporal import get_period_bounds
 from rbc.utils.errors import DataStructureError, MissingDataError
 
+NAME_COL = OPERATOR_INFO["name_col"]
+CODE_COL = OPERATOR_INFO["code_col"]
 RELEASE = "v0.1.0"
+T0, T1 = pd.to_datetime(["2024-01-01 03:00", "2024-01-02 03:00"], utc=True)
 PUBLISH_CFG = PublishConfig(
     route="s3",
     url_public="https://data.example.org",
@@ -47,8 +47,8 @@ COUNTRY = Polygon([(-75, -55), (-66, -55), (-66, -17)])
 # Fixtures
 # ----------------------------------
 @pytest.fixture
-def registry_rows() -> pd.DataFrame:
-    """CEN's registry as `CenCoordinateRegistry` hands it over (API names, lat/lon added).
+def location_data() -> pd.DataFrame:
+    """CEN's location data as `CenLocator` hands it over (API names, lat/lon added).
 
     Returns:
         pd.DataFrame: Four EGEs, the last one without coordinates.
@@ -69,13 +69,13 @@ def registry_rows() -> pd.DataFrame:
 
 @pytest.fixture
 def make_processor(
-    tmp_path: Path, registry_rows: pd.DataFrame
+    tmp_path: Path, location_data: pd.DataFrame
 ) -> Callable[..., CenProcessor]:
-    """Factory for processors whose registry and shared resources are stand-ins.
+    """Factory for processors whose location data and shared resources are stand-ins.
 
     Args:
         tmp_path (Path): Pytest-provided temporary directory.
-        registry_rows (pd.DataFrame): CEN's registry, as handed over.
+        location_data (pd.DataFrame): CEN's location data, as handed over.
 
     Returns:
         Callable[..., CenProcessor]: Builds a processor, optionally with a region registry.
@@ -97,8 +97,8 @@ def make_processor(
         with (
             patch.object(
                 processor,
-                "CenCoordinateRegistry",
-                return_value=SimpleNamespace(df_registry=registry_rows),
+                "CenLocator",
+                return_value=SimpleNamespace(df=location_data),
             ),
             patch.object(processing, "build_shared_resources", return_value=shared),
         ):
@@ -118,7 +118,7 @@ def make_processor(
 
 @pytest.fixture
 def cen(make_processor: Callable[..., CenProcessor]) -> CenProcessor:
-    """A processor whose registry and shared resources are stand-ins.
+    """A processor whose location data and shared resources are stand-ins.
 
     Args:
         make_processor (Callable[..., CenProcessor]): The processor factory.
@@ -130,7 +130,7 @@ def cen(make_processor: Callable[..., CenProcessor]) -> CenProcessor:
 
 
 def _region_reg(levels: dict[str, str]) -> RegionRegistry:
-    """A region registry classifying each registry point by its region's name only.
+    """A region registry classifying each official point by its region's name only.
 
     Args:
         levels (dict[str, str]): Map of region → classification ("within_borders" else).
@@ -227,7 +227,7 @@ def _write_raw(raw_dir: Path) -> None:
     - TER ALPHA (ID 1): two configurations producing at once, one row repeated exactly,
       another repeated with the plant details of a later download
     - BESS BETA (no ID): a battery, discharging and charging, both reported positive
-    - PE GAMMA (ID 4): one configuration, a status marker in its name, its capacity
+    - PE GAMMA (ID 4): one configuration, a square bracket term in its name, its capacity
       raised on the second day
 
     Args:
@@ -295,43 +295,25 @@ def processed(make_processor: Callable, tmp_path: Path) -> tuple[Path, MagicMock
 
 
 # ----------------------------------
-# Tests: the registry
+# Tests: the location data
 # ----------------------------------
-def test_registry_columns_renamed(make_processor: Callable) -> None:
-    """Happy path: the registry keeps the API's names in its cache, the processor its own.
+def test_location_data_columns_renamed(make_processor: Callable) -> None:
+    """Happy path: the location data keeps the API's names in its cache, the processor its own.
 
     Args:
         make_processor (Callable): Factory for processors.
     """
     proc = make_processor()
-    assert set(REGISTRY_RENAMES.values()) <= set(proc.df_registry.columns)
-
-
-def test_add_registry_columns_matches_all_id_formats(make_processor: Callable) -> None:
-    """Happy path: an ID matches whether it's read as 28, 28.0 or '28'.
-
-    The raw code column is left as is, so the output keeps the IDs CEN wrote, and runs
-    stay comparable with those made without the registry.
-
-    Args:
-        make_processor (Callable): Factory for processors.
-    """
-    df = pd.DataFrame({CODE_COL: [1.0, "2", None]})
-
-    out = make_processor()._add_registry_columns(df, CODE_COL, ["name"])
-
-    assert out["official.name"].tolist()[:2] == ["TER ALPHA", "PMGD PFV DOÑA RUBENA"]
-    assert pd.isna(out.loc[2, "official.name"])
-    assert out[CODE_COL].tolist()[:2] == [1.0, "2"]
+    assert set(LOCATION_DATA_COLUMNS.values()) <= set(proc.df_official.columns)
 
 
 # ----------------------------------
 # Tests: official coordinates
 # ----------------------------------
 def test_get_own_coordinates_become_official(make_processor: Callable) -> None:
-    """Happy path: an EGE found by ID gets the registry's point as official coordinates.
+    """Happy path: an EGE found by ID gets the location data's point as official coordinates.
 
-    EGEs without registry coordinates (or without an ID) are kept with empty ones, for
+    EGEs without official coordinates (or without an ID) are kept with empty ones, for
     the pipeline to match.
 
     Args:
@@ -352,7 +334,7 @@ def test_get_own_coordinates_become_official(make_processor: Callable) -> None:
 @pytest.mark.parametrize(
     "cen_name, code",
     [
-        ("TER ALPHA [NO_MOSTRAR]", 1.0),  # a marker the registry doesn't carry
+        ("TER ALPHA [NO_MOSTRAR]", 1.0),  # a marker the location data doesn't carry
         ("PMGD PVF DOÑA RUBENA", 2.0),  # a typo: ratio 95
     ],
 )
@@ -386,7 +368,7 @@ def test_get_own_coordinates_one_alike_name_is_enough(make_processor: Callable) 
 def test_get_own_coordinates_match_removed_if_unlike_names(
     make_processor: Callable,
 ) -> None:
-    """Happy path: an ID whose names differ loses its registry point, on all its rows.
+    """Happy path: an ID whose names differ loses its official point, on all its rows.
 
     The ID link is doubtful then: trusting its point could place the EGE where another
     plant is. Its unnamed rows lose it too, or the dedupe could pick one of them.
@@ -407,7 +389,7 @@ def test_get_own_coordinates_match_removed_if_unlike_names(
 def test_get_own_coordinates_match_removed_if_outside_region(
     make_processor: Callable, level: str, kept: bool
 ) -> None:
-    """Happy path: a registry point clearly outside the registry's own region is dropped.
+    """Happy path: an official point clearly outside its own region is dropped.
 
     The record contradicts itself then (e.g. a mislabeled UTM zone put PFV TUTUVEN
     544 km away). A point just over the border (within the buffer) is kept.
@@ -428,7 +410,7 @@ def test_get_own_coordinates_match_removed_if_outside_region(
 
 
 def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -> None:
-    """Happy path: without a region registry, registry points aren't region-checked.
+    """Happy path: without a region registry, official points aren't region-checked.
 
     Args:
         make_processor (Callable): Factory for processors.
@@ -437,6 +419,44 @@ def test_get_own_coordinates_match_kept_if_no_region(make_processor: Callable) -
         _ege_rows((3.0, "HE QUILLECO"))
     )
     assert out.loc[0, "official.lat"] == -37.4
+
+
+# ----------------------------------
+# Tests: STAC fields
+# ----------------------------------
+def test_stac_fields_per_variant(cen: CenProcessor) -> None:
+    """Happy path: a configuration added in the second file only changes that variant's fuel.
+
+    No status is given: neither the name's square bracket term nor the location data's
+    "estado" is interpreted.
+
+    Args:
+        cen (CenProcessor): The processor.
+    """
+    df_ege_sysop = pd.DataFrame(
+        {
+            "id": "cen-1",
+            "since": [T0, T1, T1],
+            NAME_COL: ["TER A", "TER A [NO_MOSTRAR]", "TER A [NO_MOSTRAR]"],
+            CONFIG_COL: [10, 10, 11],
+            "operator": "GEN SA",
+            "generation_capacity": 30.0,
+            "fuel_type": "Térmica",
+            "fuel_subtype": ["Diésel", "Diésel", "Gas Natural"],
+        }
+    )
+
+    out = cen._get_stac_fields(
+        pd.DataFrame({"id": ["cen-1"], SYSOP_NAME_COL: ["TER A"]}),
+        df_ege_sysop,
+        active_periods=pd.Series(dtype=object),
+        totals=pd.Series(dtype=float),
+    )
+
+    fuels = {("cen-1", T0): "oil", ("cen-1", T1): "hybrid"}
+    assert out["fuel_type"].to_dict() == fuels
+    assert set(out["entity_name"]) == {"TER A"}
+    assert "status" not in out
 
 
 # ----------------------------------
@@ -528,8 +548,8 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
 
     - capacity: unknown for a plant with several generating configurations, a battery's
       one generating configuration's as storage power, and the latest a plant reported
-    - status: a marker in the name overrides the registry's, and is dropped from the
-      name; both mapped to STAC's vocabulary
+    - name: without its square bracket term
+    - status: none, as CEN's generation data has no column for it
     - fuel: mapped to STAC's vocabulary, several fuels making a hybrid
     - operator: CEN gives batteries none
     - entity IDs: CEN's own, where CEN gives one
@@ -545,9 +565,8 @@ def test_item_values(processed: tuple[Path, MagicMock]) -> None:
     assert "energy:generation_capacity" not in beta
     assert gamma["energy:generation_capacity"] == 32.0
 
-    assert alpha["energy:status"] == "active"  # the registry's "Operativa"
-    assert gamma["energy:status"] == "decommissioned"  # "[NO_MOSTRAR]" overrides it
     assert gamma["energy:entity_name"] == "PE GAMMA"
+    assert all("energy:status" not in p for p in (alpha, gamma, beta))
 
     assert alpha["energy:fuel_type"] == "hybrid"
     assert alpha["energy:hybrid_fuel_types"] == ["gas", "oil"]
@@ -570,7 +589,7 @@ def test_item_locations(processed: tuple[Path, MagicMock]) -> None:
 
     assert alpha["geometry"] == {"type": "Point", "coordinates": [-70.7, -33.4]}
     assert alpha["bbox"] == [-70.7, -33.4, -70.7, -33.4]
-    # in the registry without coordinates, but with its region; else the country
+    # in the location data without coordinates, but with its region; else the country
     assert gamma["bbox"] == list(REGION.bounds)
     assert beta["bbox"] == list(COUNTRY.bounds)
 
@@ -771,18 +790,17 @@ def test_skipped_hour_placeholders_kept_for_review(
         make_processor (Callable): Factory for processors.
         tmp_path (Path): Pytest-provided temporary directory.
     """
-    prepare = CenProcessor._prepare_for_zarr
-
-    def with_placeholder(
-        self: CenProcessor, df: pd.DataFrame, day: str
-    ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-        out, _ = prepare(self, df, day)
-        # one row per day, as if its hour had been skipped
-        return out, {"skipped_hour_placeholders": df.head(1)}
-
+    # one placeholder row per day, as if its hour had been skipped
+    prepared = [
+        (
+            pd.DataFrame({"id": [_gid("1")], "timestamp": [start], "value": [5.0]}),
+            {"skipped_hour_placeholders": pd.DataFrame({"id": [_gid("1")]})},
+        )
+        for start in (T0, T1)
+    ]
     _write_raw(Path(tmp_path, "raw", "cen", "1h"))  # 2024-01-01 and 2024-01-02
     with (
-        patch.object(CenProcessor, "_prepare_for_zarr", with_placeholder),
+        patch.object(CenProcessor, "_prepare_for_zarr", side_effect=prepared),
         patch.object(processing, "build_map"),
         patch.object(processing, "validate", _skip),
     ):
@@ -803,17 +821,10 @@ def test_file_error_names_the_file(make_processor: Callable, tmp_path: Path) -> 
         make_processor (Callable): Factory for processors.
         tmp_path (Path): Pytest-provided temporary directory.
     """
-    prepare = CenProcessor._prepare_for_zarr
-
-    def twice(
-        self: CenProcessor, df: pd.DataFrame, day: str
-    ) -> tuple[pd.DataFrame, dict[str, pd.DataFrame]]:
-        out, kept_out = prepare(self, df, day)
-        return pd.concat([out, out.head(1)]), kept_out
-
+    twice = pd.DataFrame({"id": [_gid("1")] * 2, "timestamp": [T0] * 2, "value": 5.0})
     _write_raw(Path(tmp_path, "raw", "cen", "1h"))  # 2024-01-01 and 2024-01-02
     with (
-        patch.object(CenProcessor, "_prepare_for_zarr", twice),
+        patch.object(CenProcessor, "_prepare_for_zarr", return_value=(twice, {})),
         patch.object(processing, "build_map"),
         pytest.raises(DataStructureError, match="given twice") as error,
     ):
@@ -867,7 +878,7 @@ def _day(day: str, hours: list[tuple[str, int]]) -> pd.DataFrame:
             "id": "cen_x",
             "id_opreal": 1,
             "timestamp": [f"{day} {t}:00" for t, _ in hours],
-            "hour": [h for _, h in hours],
+            "hora": [h for _, h in hours],
             "value": 1.0,
             "fuel_subtype": "Carbón",
         }
@@ -950,13 +961,13 @@ def test_spring_forward_placeholder_is_kept_out_and_returned(
         make_processor (Callable): Factory for processors.
     """
     df = _day("2023-09-03", _clock("2023-09-03", list(range(1, 25))))
-    df.loc[df["hour"] == 1, "value"] = 0.0
+    df.loc[df["hora"] == 1, "value"] = 0.0
     out, review = make_processor()._prepare_for_zarr(df, "2023-09-03")
     placeholders = review["skipped_hour_placeholders"]
 
     assert out["timestamp"].nunique() == 23
     assert out["timestamp"].min() == pd.Timestamp("2023-09-03 04:00", tz="UTC")
-    assert placeholders["hour"].tolist() == [1]
+    assert placeholders["hora"].tolist() == [1]
 
 
 @pytest.mark.parametrize(
@@ -1003,7 +1014,7 @@ def test_repeated_hours_keep_the_first_rows(make_processor: Callable) -> None:
 
     out, kept_out = make_processor()._clean_file(df, day)
 
-    assert out["hour"].tolist() == [1, 2, 3]
+    assert out["hora"].tolist() == [1, 2, 3]
     assert (out["operator"] == "GEN SA").all()
     assert kept_out["repeated_rows"]["operator"].tolist() == ["GEN SPA", "GEN SPA"]
     assert kept_out["disputed_hours"].empty
@@ -1043,7 +1054,7 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
 
     out, kept_out = make_processor()._clean_file(df, day)
 
-    assert sorted(zip(out["id"], out["id_opreal"], out["hour"])) == [
+    assert sorted(zip(out["id"], out["id_opreal"], out["hora"])) == [
         ("cen_x", 1, 1),
         ("cen_x", 2, 1),
         ("cen_y", 3, 1),
@@ -1051,7 +1062,7 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
     ]
     # the hour's copies of both configurations, the disagreeing repeat included
     disputed = kept_out["disputed_hours"]
-    assert sorted(zip(disputed["id_opreal"], disputed["hour"])) == [
+    assert sorted(zip(disputed["id_opreal"], disputed["hora"])) == [
         (1, 2),
         (1, 2),
         (2, 2),
@@ -1063,10 +1074,10 @@ def test_repeated_hour_in_doubt_leaves_the_eges_hour_out(
     "main, sub, fuel",
     [
         ("Térmica", "Carbón", ("coal", None)),
-        ("Hidráulica", "Embalse", ("hydro", "reservoir")),
-        ("Solar", None, ("solar", "pv")),
-        ("Térmica", "Termosolar", ("solar", "csp")),
-        ("Térmica", "Cogeneración", ("biomass", "chp")),  # ID 1907: its own fuel
+        ("Hidráulica", "Embalse", ("hydro", ["reservoir"])),
+        ("Solar", None, ("solar", ["pv"])),
+        ("Térmica", "Termosolar", ("solar", ["csp"])),
+        ("Térmica", "Cogeneración", ("biomass", ["chp"])),  # ID 1907: its own fuel
     ],
 )
 def test_stac_fuels(cen: CenProcessor, main: str, sub: str | None, fuel: tuple) -> None:
@@ -1100,12 +1111,12 @@ def test_stac_fuels_ignore_case_and_accents(cen: CenProcessor) -> None:
     )
     out = cen.fuel_def.map(df)
     assert out["fuel_type"].to_dict() == {"cen-1907": "biomass", "cen-5": "coal"}
-    assert out.loc["cen-1907", "fuel_subtype"] == "chp"
+    assert out.loc["cen-1907", "fuel_subtype"] == ["chp"]
     assert pd.isna(out.loc["cen-5", "fuel_subtype"])
 
 
 def test_unmapped_vocabulary_raises(cen: CenProcessor) -> None:
-    """Failure path: a type or status without a mapping stops processing, all listed.
+    """Failure path: a fuel without a mapping stops processing.
 
     Args:
         cen (CenProcessor): The processor.
@@ -1125,32 +1136,3 @@ def test_unmapped_vocabulary_raises(cen: CenProcessor) -> None:
     )
     with pytest.raises(DataStructureError, match="cen-999"):
         cen.fuel_def.map(cogen)
-    with pytest.raises(DataStructureError, match="En Limbo"):
-        cen.status_def.map(pd.Series(["Operativa", "En Limbo", None]))
-    with pytest.raises(DataStructureError, match="OCULTO"):
-        cen.status_def.map(pd.Series(["OCULTO", "NO_MOSTRAR"]))
-
-
-@pytest.mark.parametrize(
-    "raw, status",
-    [
-        ("NO_MOSTRAR", "decommissioned"),  # square bracket terms in CEN's name
-        ("No_Mostrar", "decommissioned"),  # spellings compared normalized
-        ("EN_REVISION", "under_construction"),
-        ("En Pruebas", "active"),  # the registry's estados
-        ("Fuera de Servicio", "inactive"),
-        (None, None),
-    ],
-)
-def test_stac_status(cen: CenProcessor, raw: str | None, status: str | None) -> None:
-    """Happy path: a name's square bracket term or the registry's estado maps to STAC's.
-
-    Which of the two decides: s. `test_item_values`.
-
-    Args:
-        cen (CenProcessor): The processor.
-        raw (str | None): A square bracket term or registry status.
-        status (str | None): The expected STAC status.
-    """
-    out = cen.status_def.map(pd.Series([raw]))
-    assert out.tolist() == [status] if status else out.isna().all()

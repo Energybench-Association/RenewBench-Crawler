@@ -14,6 +14,7 @@ from pystac.errors import STACValidationError
 
 from rbc.publish import stac
 from rbc.publish.icechunk_store import StorageInfo
+from rbc.publish.providers import ENERGYBENCH, GEM, OSM, Link, Provider
 
 INFO = stac.DatasetInfo(
     sysop="op",
@@ -22,8 +23,8 @@ INFO = stac.DatasetInfo(
     license="proprietary",
     license_url="https://example.org/terms",
     providers=[
-        {"name": "Operator", "roles": ["producer", "licensor"]},
-        {"name": "Processor", "roles": ["processor", "host"]},
+        Provider("Operator", "https://example.org", roles=("producer", "licensor")),
+        ENERGYBENCH,
     ],
     citation="Operator: generation data.",
     lineage="{Tres_verbose} values converted to UTC.",
@@ -41,6 +42,7 @@ STORAGE = StorageInfo(
     url_public="https://data.example.org",
 )
 POINT = {"type": "Point", "coordinates": [-70.0, -33.0]}
+TZ = "America/Santiago"  # UTC-3 in January
 
 
 def _rows(**overrides: list) -> pd.DataFrame:
@@ -54,6 +56,7 @@ def _rows(**overrides: list) -> pd.DataFrame:
     """
     rows = {
         "id": ["op_a", "op_b"],
+        "since": pd.to_datetime(["2024-01-01 03:00"] * 2, utc=True),
         "geometry": [POINT, POINT],
         "entity_name": ["A", "B"],
         "entity_type": ["facility", "facility"],
@@ -62,6 +65,8 @@ def _rows(**overrides: list) -> pd.DataFrame:
         "generation_capacity": [10.0, float("nan")],
         "entity_ids": ['{"op": "1"}', None],
         "measurement_type": ["gross_output", "gross_output"],
+        "providers": [[], []],
+        "links": [{}, {}],
     }
     return pd.DataFrame({**rows, **overrides})
 
@@ -85,7 +90,7 @@ def _built(df: pd.DataFrame | None = None) -> tuple[dict, list[dict]]:
         tuple[dict, list[dict]]: The Collection and the Items.
     """
     builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
-    items = builder.build_items(_rows() if df is None else df, SPANS)
+    items = builder.build_items(_rows() if df is None else df, SPANS, tz=TZ)
     coll = builder.build_collection(items, entities=ENTITIES, times=TIMES)
     return coll, items
 
@@ -109,6 +114,12 @@ def test_items_carry_the_energy_fields_and_data_asset() -> None:
     assert "energy:generation_capacity" not in b["properties"]  # NaN left out
     assert b["properties"]["energy:hybrid_fuel_types"] == ["gas", "oil"]
     assert a["properties"]["start_datetime"] == "2024-01-01T03:00:00Z"
+    assert a["properties"]["cube:dimensions"]["time"] == {
+        "type": "temporal",
+        "description": "Start of the time step (UTC).",
+        "extent": ["2024-01-01T03:00:00Z", "2024-02-01T02:00:00Z"],  # last step's start
+        "step": "PT1H",
+    }
     assert a["assets"]["data"] == {
         "href": "https://data.example.org/energybench/energy/op/PT1H/repository",
         "type": "application/vnd.icechunk",
@@ -117,8 +128,11 @@ def test_items_carry_the_energy_fields_and_data_asset() -> None:
         "icechunk:repository": "energy/op/PT1H/repository",
         "icechunk:tag": "v0.1.0",
         "icechunk:snapshot": "SNAP",
-        "description": "Hourly gross generation (MW) of this entity: 'values' at "
-        "entity_id 'op_a', time in UTC.",
+        "description": "Hourly gross generation (MW) of this entity (all its Items): "
+        "'values' at entity_id 'op_a', time in UTC.",
+        "start_datetime": "2024-01-01T03:00:00Z",
+        "end_datetime": "2024-02-01T03:00:00Z",
+        "cube:dimensions": a["properties"]["cube:dimensions"],  # one Item: the same
         "icechunk:entity_id": "op_a",
     }
     assert {link["rel"] for link in a["links"]} == {"collection", "parent", "root"}
@@ -160,6 +174,8 @@ def test_collection_describes_the_repository() -> None:
     coll, items = _built()
 
     assert coll["assets"]["data"]["icechunk:snapshot"] == "SNAP"
+    description = coll["assets"]["data"]["description"]
+    assert description.endswith("hourly gross generation (MW).")  # unit's case kept
     assert "icechunk:entity_id" not in coll["assets"]["data"]
     assert coll["item_assets"]["data"]["type"] == "application/vnd.icechunk"
     assert coll["cube:dimensions"]["entity_id"]["values"] == ENTITIES
@@ -183,6 +199,34 @@ def test_collection_states_the_lineage() -> None:
     assert coll["description"] == "Hourly test data.\n\nHourly values converted to UTC."
     assert processor["processing:software"] == stac.get_software()
     assert stac.PROCESSING_EXT in coll["stac_extensions"]
+
+
+def test_items_and_collection_list_their_providers() -> None:
+    """Happy path: Items list only the providers they use, the Collection all of them once.
+
+    The host comes last.
+    """
+    coll, (a, b) = _built(_rows(providers=[[GEM, OSM], [OSM]]))
+
+    names = [p["name"] for p in a["properties"]["providers"]]
+    assert names == ["Operator", GEM.name, OSM.name, ENERGYBENCH.name]
+    assert b["properties"]["providers"][1:-1] == [OSM.to_stac()]
+    assert [p["name"] for p in coll["providers"]] == names
+
+
+def test_items_link_their_source_pages() -> None:
+    """Happy path: an Item has all its source pages as links, the Collection none."""
+    page = Link("GEM", title="A", url="https://www.gem.wiki/A")
+    other = Link("Owner", title="Plant A", url="https://example.org/a")
+    links = [{"Location": [page], "Fuel type": [page, other]}, {}]
+    coll, (a, b) = _built(_rows(links=links))
+
+    assert [link for link in a["links"] if link["rel"] == "via"] == [
+        page.to_stac("Location"),
+        page.to_stac("Fuel type"),
+        other.to_stac("Fuel type"),
+    ]
+    assert not [link for link in [*b["links"], *coll["links"]] if link["rel"] == "via"]
 
 
 def test_software_is_the_projects_from_pyproject() -> None:
@@ -305,15 +349,14 @@ def test_validate_names_the_invalid_record() -> None:
     """Failure path: an invalid Item raises with its ID and the schema's reason."""
     coll, items = _built()
 
-    def _reject_op_a(obj: dict) -> None:
-        if obj["id"] == "op_a":
-            raise STACValidationError(
-                "Validation failed against schema at https://example.org/energy.json\n"
-                "'energy:fuel_type' is a required property"
-            )
+    error = STACValidationError(
+        "Validation failed against schema at https://example.org/energy.json\n"
+        "'energy:fuel_type' is a required property"
+    )
 
     with (
-        patch.object(stac, "validate_dict", side_effect=_reject_op_a),
+        # the Collection is valid, its first Item isn't
+        patch.object(stac, "validate_dict", side_effect=[None, error]),
         pytest.raises(
             ValueError,
             match="STAC Feature 'op_a' is invalid: 'energy:fuel_type' is a required",
@@ -326,8 +369,37 @@ def test_ege_without_values_gets_no_item() -> None:
     """Happy path: an EGE with no value at all has no span, so no Item."""
     df = _rows(id=["op_a", "op_c"])
     builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
-    items = builder.build_items(df, SPANS)
+    items = builder.build_items(df, SPANS, tz=TZ)
     assert [it["id"] for it in items] == ["op_a"]
+
+
+def test_variants_split_an_eges_span() -> None:
+    """Happy path: an EGE's variants get one Item each, linked, over one data slice.
+
+    The first keeps the EGE's ID and starts at its first value, a later one adds its local
+    start date. One starting after the EGE's last value gets no Item.
+    """
+    since, item_id = "2024-01-10 03:00", "op_a__2024-01-10"  # local midnight
+    df = pd.concat([_rows().iloc[[0]]] * 3, ignore_index=True).assign(
+        since=pd.to_datetime(["2023-12-01 03:00", since, "2024-03-01 03:00"], utc=True),
+        entity_name=["A", "A II", "A III"],
+    )
+    builder = stac.EnergyStacBuilder(INFO, "v0.1.0", STORAGE, "SNAP", "PT1H")
+
+    first, later = builder.build_items(df, SPANS, tz=TZ)
+
+    assert [first["id"], later["id"]] == ["op_a", item_id]
+    start = stac._utc_to_iso(pd.Timestamp(since, tz="UTC"))
+    assert first["properties"]["start_datetime"] == "2024-01-01T03:00:00Z"
+    assert first["properties"]["end_datetime"] == start
+    assert later["properties"]["start_datetime"] == start
+    assert later["properties"]["end_datetime"] == "2024-02-01T03:00:00Z"
+    assert later["properties"]["cube:dimensions"]["time"]["extent"][0] == start
+    assert first["assets"]["data"] == later["assets"]["data"]  # the EGE's whole slice
+    assert first["assets"]["data"]["end_datetime"] == "2024-02-01T03:00:00Z"
+    links = [{lk["rel"]: lk["href"] for lk in it["links"]} for it in (first, later)]
+    assert (links[0]["next"], links[1]["prev"]) == (f"./{item_id}.json", "./op_a.json")
+    assert "prev" not in links[0] and "next" not in links[1]
 
 
 def test_ege_without_geometry_raises() -> None:
@@ -337,11 +409,15 @@ def test_ege_without_geometry_raises() -> None:
 
 
 def test_write_stac(tmp_path: Path) -> None:
-    """Happy path: one folder per Collection, one JSON file per Item."""
+    """Happy path: one folder per Collection, one indented UTF-8 JSON file per Item."""
     coll, items = _built()
+    items[0]["properties"]["title"] = "CONSTITUCIÓN"
     folder = stac.write_stac(tmp_path, coll, items)
     assert json.loads(Path(folder, "collection.json").read_text())["id"] == coll["id"]
     assert sorted(p.stem for p in Path(folder, "items").iterdir()) == ["op_a", "op_b"]
+    text = Path(folder, "items", "op_a.json").read_text(encoding="utf-8")
+    assert text.startswith('{\n  "type"')
+    assert '"CONSTITUCIÓN"' in text  # not escaped
 
 
 def test_drop_stac_replaces_a_waiting_release(tmp_path: Path) -> None:
