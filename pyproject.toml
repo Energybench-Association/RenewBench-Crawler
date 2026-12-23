@@ -28,7 +28,7 @@ dependencies = [
     "cdsapi",
     "country-converter",
     "dask[array]",
-    "entsoe-apy",
+    "entsoe-apy<1.3",  # 1.3 needs xsdata-pydantic 26.12 (s. below)
     "eptr2",
     "folium",
     "geopandas",
