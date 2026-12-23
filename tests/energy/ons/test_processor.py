@@ -126,7 +126,7 @@ def test_stac_fuels_hybrid_and_unknown(proc: OnsProcessor) -> None:
             "fuel_subtype": ["Eólica", "Fotovoltaica", "Óleo Diesel"],
         }
     )
-    out = proc.fuel_def.map(df)
+    out = proc.fuel_def.map(df).drop(columns="fuel_links")
     assert out.fillna("-").values.tolist() == [
         ["hybrid", ["pv"], ["solar", "wind"]],
         ["oil", ["diesel"], "-"],

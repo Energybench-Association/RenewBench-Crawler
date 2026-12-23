@@ -21,6 +21,7 @@ from typing import ClassVar
 import numpy as np
 import pandas as pd
 from loguru import logger
+from shapely.geometry.base import BaseGeometry
 
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.map import build_map
@@ -46,6 +47,15 @@ from rbc.publish.icechunk_store import (
     get_storage_location,
     open_or_create_repository,
 )
+from rbc.publish.providers import (
+    GEM,
+    NATURAL_EARTH,
+    OSM,
+    OSMPP,
+    PPM,
+    Link,
+    Provider,
+)
 from rbc.publish.stac import (
     DatasetInfo,
     EnergyStacBuilder,
@@ -61,7 +71,8 @@ from rbc.utils.temporal import get_resolution
 # Columns of the Zarr data: one row per EGE and timestamp
 ZARR_COLS = ["id", "timestamp", "value"]
 
-# Columns of the STAC data: one row per EGE variant (all but 'id' & 'since' from energy ext)
+# Columns of the STAC data: one row per EGE variant (all from the energy extension, but
+# 'id', 'since', 'geometry', 'providers' and 'links')
 STAC_COLS = [
     "id",
     "since",  # when the variant starts (in UTC)
@@ -82,6 +93,8 @@ STAC_COLS = [
     "lon",
     "region",
     "geometry",
+    "providers",  # besides the dataset's own (s. `_get_providers`)
+    "links",  # map of use → its source pages (s. `_get_links`)
 ]
 
 # Map: STAC field an operator may give a default → the values it may take
@@ -125,6 +138,9 @@ class EnergyProcessor(ABC):
             ones every operator keeps (s. `ege_sysop_columns`), e.g. ONS's "ceg".
         STAC_DEFAULTS (dict[str, str], Optional): Map of STAC field → its default value,
             e.g. {"status": "active"}. Used when field not defined by `_get_stac_fields`.
+        LOCATION_PROVIDER (Provider | None, Optional): The provider of the operator's own
+            location data, credited where it locates an EGE. Defaults to None, e.g. where the
+            raw data itself has the locations.
         input_dir (Path): The directory containing subfolders of raw csv files.
         resources_dir (Path): The directory containing resources for coordinate finding.
         output_dir (Path): The output directory for processed energy generation data.
@@ -153,6 +169,7 @@ class EnergyProcessor(ABC):
     OPERATOR_INFO: ClassVar[OperatorInfo]
     EXTRA_EGE_COLUMNS: ClassVar[list[str]] = []
     STAC_DEFAULTS: ClassVar[dict[str, str]] = {}
+    LOCATION_PROVIDER: ClassVar[Provider | None] = None
 
     def __init__(
         self,
@@ -516,6 +533,8 @@ class EnergyProcessor(ABC):
           given, else a point, else region's/country's polygon = same for an EGE's variants.
         - "entity_name": variant's raw name (coordinate finding's without raw rows) unless
           given by `_get_stac_fields`.
+        - "providers", "links": the sources of its location and manually defined fuel (s.
+          `_get_providers`, `_get_links`).
         The rest comes from `_get_stac_fields` and STAC_DEFAULTS where the former provides
         none.
         An EGE's consecutive variants are merged where none of STAC_SPLIT_COLS changes
@@ -591,7 +610,9 @@ class EnergyProcessor(ABC):
         # 4. Fill in processor-specific defaults
         df_stac = df_stac.fillna(self.STAC_DEFAULTS)
 
-        # 5. Define geometry
+        # 5. Define sources (needs the operator's own geometries) and geometry
+        df_stac["providers"] = self._get_providers(df_ege_l)
+        df_stac["links"] = self._get_links(df_ege_l)
         df_stac["geometry"] = geometries(
             df_stac, country=self.country, region_reg=self.region_reg
         )
@@ -625,7 +646,8 @@ class EnergyProcessor(ABC):
         Returns:
             pd.DataFrame: Indexed by "id" and "since" (one row per variant), with
                 any STAC_COLS (e.g. "fuel_type"); "entity_name" replaces the default.
-                Further columns are available to `_get_own_ids`.
+                Further columns are available to `_get_own_ids`, "fuel_links" (s.
+                `FuelTypeDefiner.map`) to `_get_links`.
         """
 
     def _get_own_ids(self, df_ege_locators: pd.DataFrame) -> dict[str, pd.Series]:
@@ -789,6 +811,73 @@ class EnergyProcessor(ABC):
             rows = pd.concat(parts, ignore_index=True)
             if not rows.empty:  # only files with content
                 write_df_to_csv(rows, Path(self.output_dir, "review", f"{name}_{run}"))
+
+    def _get_providers(self, df_ege: pd.DataFrame) -> list[list[Provider]]:
+        """Give each EGE variant's providers besides the dataset's own: its location's.
+
+        That's the locator that found the EGE (the operator's own: LOCATION_PROVIDER), or
+        Natural Earth if none did, as its geometry is then a polygon (s. `geometries`).
+
+        Args:
+            df_ege (pd.DataFrame): The EGE variants with coordinate finding's and
+                `_get_stac_fields`' columns.
+
+        Returns:
+            list[list[Provider]]: Each row's providers.
+        """
+        locators = {
+            OFFICIAL_LOCATOR: [self.LOCATION_PROVIDER]
+            if self.LOCATION_PROVIDER
+            else [],
+            "gem": [GEM],
+            "ppdb": [PPM]
+            if self.OPERATOR_INFO.get("pipeline") == "entsoe"
+            else [OSMPP],
+            "osm": [OSM],
+        }
+
+        df = df_ege.reindex(columns=["match_method", "lat", "geometry"])
+        return [
+            [NATURAL_EARTH]
+            if pd.isna(lat) and not isinstance(geometry, BaseGeometry)
+            else locators.get(str(method).split("_")[0], [])
+            for method, lat, geometry in df.itertuples(index=False)
+        ]
+
+    def _get_links(self, df_ege: pd.DataFrame) -> list[dict[str, list[Link]]]:
+        """Give each EGE variant's links to the pages its values come from, by their use.
+
+        - "Location": the EGE's page in GEM or OSM, if found there (or in osm-powerplants,
+          whose IDs are OSM's; powerplantmatching has no pages).
+        - "Fuel type": the pages stating a manually defined fuel (s. `CitedFuels`).
+
+        Args:
+            df_ege (pd.DataFrame): The EGE variants with coordinate finding's and
+                `_get_stac_fields`' columns.
+
+        Returns:
+            list[dict[str, list[Link]]]: Each row's map of use → links.
+        """
+        names = {"gem": GEM.name, "osm": OSM.name}
+        if self.OPERATOR_INFO.get("pipeline") != "entsoe":
+            names["ppdb"] = OSM.name
+
+        links: list[dict[str, list[Link]]] = []
+        for row in df_ege.to_dict("records"):
+            uses: dict[str, list[Link]] = {}
+            locator = str(row.get("match_method")).split("_")[0]
+            if locator in names:
+                url = (
+                    f"https://www.openstreetmap.org/{row['ppdb.id']}"  # e.g. "way/123"
+                    if locator == "ppdb"
+                    else row[f"{locator}.url"]
+                )
+                link = Link(names[locator], title=row[f"{locator}.name"], url=url)
+                uses["Location"] = [link]
+            if isinstance(row.get("fuel_links"), list):
+                uses["Fuel type"] = row["fuel_links"]
+            links.append(uses)
+        return links
 
     @staticmethod
     def _log_unjoined_ids(zarr_ids: set[str], stac_ids: pd.Series) -> None:

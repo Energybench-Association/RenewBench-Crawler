@@ -1,7 +1,8 @@
 """CEN MAPPINGS."""
 
 from rbc.energy.utils.mappings import OperatorInfo
-from rbc.energy.utils.stac.fuel import Fuel, RawFuel
+from rbc.energy.utils.stac.fuel import CitedFuels, Fuel, RawFuel
+from rbc.publish.providers import GEM, OSM, Link
 
 # ---------------------------------------------------------------------------
 # Coordinate Finding Definitions
@@ -137,28 +138,55 @@ FUELS_TO_STAC: dict[RawFuel, Fuel] = {
     ("Térmica", "Biomasa"): Fuel("biomass"),
     ("Térmica", "Termosolar"): Fuel("solar", "csp"),
 }
+
 # Manual map: CEN's combination w/o fuel → each EGE's own STAC fuel, by its global ID
-FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuel]] = {
-    ("Térmica", "Cogeneración"): {  # combined heat and power
-        "cen-397": Fuel("wasteheat", "chp"),  # PLANTA DE ACIDO SULFURICO (s. [1])
-        "cen-1844": Fuel("biomass", "chp"),  # ARAUCO MAPA (s. [2])
-        "cen-1907": Fuel("biomass", "chp"),  # NUEVA ALDEA (s. [3])
+FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, CitedFuels]] = {
+    ("Térmica", "Cogeneración"): {  # combined heat and power = "chp"
+        # PLANTA DE ACIDO SULFURICO MEJILLONES: steam from the acid process' heat
+        # Inspection report DFZ-2024-80-II-RCA, 2024-06, p. 2 (PDF p. 3), section 1:
+        # "vapor producido al recuperar el calor de los procesos propios de la planta"
+        "cen-397": CitedFuels(
+            fuels=Fuel("wasteheat", "chp"),
+            links=[
+                Link(
+                    name="Superintendencia del Medio Ambiente (SMA)",
+                    title="Planta Ácido Sulfúrico Mejillones, inspection report "
+                    "DFZ-2024-80-II-RCA",
+                    url="https://snifa.sma.gob.cl/General/Descargar/1104370862",
+                    viewed="2026-12-23",
+                )
+            ],
+        ),
+        # ARAUCO MAPA: "bioenergy: wood & other biomass (solids)" (GEM)
+        "cen-1844": CitedFuels(
+            fuels=Fuel("biomass", "chp"),
+            links=[
+                Link(
+                    name=GEM.name,
+                    title="Arauco power station",
+                    url="https://www.gem.wiki/Arauco_power_station",
+                    viewed="2026-12-23",
+                ),
+                Link(
+                    name="Arauco",
+                    title="ARAUCO approves the construction of MAPA, the largest "
+                    "investment in the company's history",
+                    url="https://arauco.com/mo/?p=5824",
+                    viewed="2026-12-23",
+                ),
+            ],
+        ),
+        # NUEVA ALDEA: plant:source=biomass, operator=Arauco Bioenergía (OSM)
+        "cen-1907": CitedFuels(
+            fuels=Fuel("biomass", "chp"),
+            links=[
+                Link(
+                    name=OSM.name,
+                    title="Central Termoeléctrica Nueva Aldea",
+                    url="https://www.openstreetmap.org/way/1203909128",
+                    viewed="2026-12-23",
+                )
+            ],
+        ),
     },
 }
-
-# ===========================================================================
-# SOURCES FOR DEFINITIONS
-# ===========================================================================
-# [1]: "cen-397" ("TER PLANTA DE ACIDO SULFURICO MEJILLONES") = steam from acid process' heat
-# Source: SMA inspection report DFZ-2024-80-II-RCA, 2024-06, p. 2 (PDF p. 3), section 1:
-# "vapor producido al recuperar el calor de los procesos propios de la planta"
-# https://snifa.sma.gob.cl/General/Descargar/1104370862
-
-# [2]: "cen-1844" ("TER ARAUCO MAPA") = wood/forest biomass (chp: CEN's "Cogeneración")
-# Source: GEM ("bioenergy: wood & other biomass (solids)") ; Arauco, 2018
-# https://www.gem.wiki/Arauco_power_station
-# https://arauco.com/mo/?p=5824
-
-# [3]: "cen-1907" ("TER NUEVA ALDEA") = biomass (chp: CEN's "Cogeneración")
-# Source: OSM (power=plant, plant:source=biomass, operator=Arauco Bioenergía)
-# https://www.openstreetmap.org/way/1203909128

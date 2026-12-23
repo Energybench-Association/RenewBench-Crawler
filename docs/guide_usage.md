@@ -73,8 +73,10 @@ performs the following steps:
    (e.g. `PT1H`, `PT15M`) and a time axis at that step.
 4. **STAC Catalog**: describes the release as a STAC Collection with one Item per EGE
    variant (a new variant is created at every name, fuel or status change; variants are
-   linked via `prev`/`next`). Defines the EGE's fuel types, statuses and other metadata
-   in line with the [energy extension](https://github.com/EnergyBench-Association/stac-extension-energy),
+   linked via `prev`/`next`). Credits the sources an Item uses as `providers` (e.g. GEM
+   for a location) and links their exact pages (`via`). Defines the EGE's fuel types,
+   statuses and other metadata in line with the
+   [energy extension](https://github.com/EnergyBench-Association/stac-extension-energy),
    then validates and publishes the records (via the route set in the publishing config).
 
 Processing stops on any inconsistency instead of skipping data, e.g. a time step that

@@ -1,7 +1,8 @@
 """AESO MAPPINGS."""
 
 from rbc.energy.utils.mappings import OperatorInfo
-from rbc.energy.utils.stac.fuel import Fuel, Fuels, RawFuel
+from rbc.energy.utils.stac.fuel import CitedFuels, Fuel, Fuels, RawFuel
+from rbc.publish.providers import GEM, Link
 
 # ---------------------------------------------------------------------------
 # Coordinate Finding Definitions
@@ -78,13 +79,28 @@ FUELS_TO_STAC: dict[RawFuel, Fuels] = {
     ("SOLAR", "SOLAR"): Fuel("solar"),
     ("WIND", "WIND"): Fuel("wind"),
 }
+
 # Manual map: AESO's combination w/o fuel → each EGE's own STAC fuel, by its global ID
-FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuels]] = {
+FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, CitedFuels]] = {
     ("OTHER", "Composite"): {
-        "aeso-srl1": (
-            Fuel("geothermal"),
-            Fuel("gas"),
-        ),  # Swan Hills Geothermal (s. [2])
+        "aeso-srl1": CitedFuels(  # Swan Hills Geothermal: hybrid natural gas and geothermal
+            fuels=(Fuel("geothermal"), Fuel("gas")),
+            links=[
+                Link(
+                    name="Canada Energy Regulator (CER)",
+                    title="Market Snapshot: Geothermal Power is stable and low carbon, but "
+                    "what is its potential in Canada?",
+                    url="https://neb-one.gc.ca/en/data-analysis/energy-markets/market-snapshots/2023/market-snapshot-geothermal-power-stable-low-carbon-what-is-potential-canada.html",
+                    viewed="2026-12-23",
+                ),
+                Link(
+                    name=GEM.name,
+                    title="Swan Hills Co-Production geothermal power plant",
+                    url="https://www.gem.wiki/Swan_Hills_Co-Production_geothermal_power_plant",
+                    viewed="2026-12-23",
+                ),
+            ],
+        ),
     },
 }
 
@@ -94,8 +110,3 @@ FUELS_PER_EGE_TO_STAC: dict[RawFuel, dict[str, Fuels]] = {
 # [1]: "DUAL FUEL" = "coal-fired [...] operate as either natural gas- or coal-fired, or both"
 # Source: AESO's 2020 Annual Market Statistics report, p. 2, footnote 3
 # https://www.aeso.ca/assets/Uploads/2020-Annual-Market-Stats-Final.pdf
-
-# [2]: "aeso-srl1" ("Swan Hills Geothermal") = hybrid natural gas and geothermal
-# Source: Canada Energy Regulator, Market Snapshot 2023 ; GEM
-# https://neb-one.gc.ca/en/data-analysis/energy-markets/market-snapshots/2023/market-snapshot-geothermal-power-stable-low-carbon-what-is-potential-canada.html
-# https://www.gem.wiki/Swan_Hills_Co-Production_geothermal_power_plant

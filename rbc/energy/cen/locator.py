@@ -16,8 +16,16 @@ from pyproj import Transformer
 
 from rbc.energy.cen.downloader import URL_ROOT
 from rbc.energy.utils.downloading import MAX_RETRIES
+from rbc.publish.providers import Provider
 from rbc.utils.errors import DataStructureError
 from rbc.utils.io import load_df_from_file
+
+# The location data's provider: CEN's public information system (SIP), here its docs
+LOCATION_PROVIDER = Provider(
+    name="Coordinador Eléctrico Nacional (CEN): SIP API, 'centrales' endpoint",
+    url="https://portal.api.coordinador.cl/documentacion?service=sipubv2#:~:text=%2Fcentrales,centrales",
+    use="Location",
+)
 
 # CEN's `centrales` API endpoint (returns all EGEs incl. retired regardless of requested date)
 LOCATION_DATA_URL = f"{URL_ROOT}centrales/v4/findByDate"

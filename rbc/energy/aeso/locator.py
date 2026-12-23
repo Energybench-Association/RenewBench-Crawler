@@ -18,8 +18,16 @@ from shapely.geometry import MultiPoint
 
 from rbc.energy.utils.downloading import MAX_RETRIES
 from rbc.energy.utils.spatial import MAX_SITE_KM, get_distance_km
+from rbc.publish.providers import Provider
 from rbc.utils.errors import DataStructureError
 from rbc.utils.io import load_df_from_file
+
+# The location data's provider: AESO's Connection Project Map
+LOCATION_PROVIDER = Provider(
+    name="Alberta Electric System Operator (AESO): Connection Project Map",
+    url="https://experience.arcgis.com/experience/e424ce9b6f2a4b0c99a7e152a0554090",
+    use="Location",
+)
 
 # ArcGIS feature layer behind the "Existing Generation" layer of AESO's Connection Project Map
 LOCATION_DATA_URL = (

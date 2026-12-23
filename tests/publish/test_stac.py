@@ -14,6 +14,7 @@ from pystac.errors import STACValidationError
 
 from rbc.publish import stac
 from rbc.publish.icechunk_store import StorageInfo
+from rbc.publish.providers import ENERGYBENCH, GEM, OSM, Link, Provider
 
 INFO = stac.DatasetInfo(
     sysop="op",
@@ -22,8 +23,8 @@ INFO = stac.DatasetInfo(
     license="proprietary",
     license_url="https://example.org/terms",
     providers=[
-        {"name": "Operator", "roles": ["producer", "licensor"]},
-        {"name": "Processor", "roles": ["processor", "host"]},
+        Provider("Operator", "https://example.org", roles=("producer", "licensor")),
+        ENERGYBENCH,
     ],
     citation="Operator: generation data.",
     lineage="{Tres_verbose} values converted to UTC.",
@@ -64,6 +65,8 @@ def _rows(**overrides: list) -> pd.DataFrame:
         "generation_capacity": [10.0, float("nan")],
         "entity_ids": ['{"op": "1"}', None],
         "measurement_type": ["gross_output", "gross_output"],
+        "providers": [[], []],
+        "links": [{}, {}],
     }
     return pd.DataFrame({**rows, **overrides})
 
@@ -196,6 +199,34 @@ def test_collection_states_the_lineage() -> None:
     assert coll["description"] == "Hourly test data.\n\nHourly values converted to UTC."
     assert processor["processing:software"] == stac.get_software()
     assert stac.PROCESSING_EXT in coll["stac_extensions"]
+
+
+def test_items_and_collection_list_their_providers() -> None:
+    """Happy path: Items list only the providers they use, the Collection all of them once.
+
+    The host comes last.
+    """
+    coll, (a, b) = _built(_rows(providers=[[GEM, OSM], [OSM]]))
+
+    names = [p["name"] for p in a["properties"]["providers"]]
+    assert names == ["Operator", GEM.name, OSM.name, ENERGYBENCH.name]
+    assert b["properties"]["providers"][1:-1] == [OSM.to_stac()]
+    assert [p["name"] for p in coll["providers"]] == names
+
+
+def test_items_link_their_source_pages() -> None:
+    """Happy path: an Item has all its source pages as links, the Collection none."""
+    page = Link("GEM", title="A", url="https://www.gem.wiki/A")
+    other = Link("Owner", title="Plant A", url="https://example.org/a")
+    links = [{"Location": [page], "Fuel type": [page, other]}, {}]
+    coll, (a, b) = _built(_rows(links=links))
+
+    assert [link for link in a["links"] if link["rel"] == "via"] == [
+        page.to_stac("Location"),
+        page.to_stac("Fuel type"),
+        other.to_stac("Fuel type"),
+    ]
+    assert not [link for link in [*b["links"], *coll["links"]] if link["rel"] == "via"]
 
 
 def test_software_is_the_projects_from_pyproject() -> None:

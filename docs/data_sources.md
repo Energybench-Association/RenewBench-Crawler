@@ -217,8 +217,8 @@ General:
 - Mappings ([`rbc/energy/aeso/mappings.py`](../rbc/energy/aeso/mappings.py)):
   - fuel: `Fuel Type`/`Sub Fuel Type` to `FUELS_TO_STAC`; `DUAL FUEL` (coal units
     co-firing gas) and `OTHER/Oil/Gas` are hybrids. `OTHER/Composite` names no fuel, so
-    its asset's own is listed there (Swan Hills Geothermal: a gas and a geothermal unit,
-    so a hybrid too).
+    its asset's own is listed there with its source pages (Swan Hills Geothermal: a gas
+    and a geothermal unit, so a hybrid too).
 
 Columns:
 - IDs: `aeso-<Asset Short Name>`, e.g. `aeso-afg1`.
@@ -232,7 +232,15 @@ Columns:
 
 General:
 - `license`: `'proprietary'`, linking AESO's terms of use (s. Access); the Collections'
-  description names both those terms and AESO's written permission for re-use (s. License).
+  description names AESO's copyright notice, those terms and its written permission for
+  re-use (s. License).
+- `providers`: AESO, the source of the Item's location and EnergyBench. The location is
+  from AESO's map (s. Access), a [coordinate finding](coordinate_finding.md) source, or
+  Natural Earth where only the province is known. The Collections list all of their
+  Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there, and the pages stating a fuel listed in
+  `FUELS_PER_EGE_TO_STAC`.
 
 Energy extension:
 - `measurement_type`: `'gross_output'`
@@ -379,7 +387,8 @@ General:
 - Translations: Spanish to English for fuel types and names (for name matching).
 - Mappings ([`rbc/energy/cen/mappings.py`](../rbc/energy/cen/mappings.py)):
   - fuel: `tipo_tecnologia`/`subtipo_tecnologia` to `FUELS_TO_STAC`; cogeneration
-    (`Térmica/Cogeneración`) names no fuel, so each such plant's own is listed there.
+    (`Térmica/Cogeneración`) names no fuel, so each such plant's own is listed there with
+    its source pages.
 
 Columns:
 - IDs: `cen-<id_central>`, or `cen-<central>` (lowercase, dashes) for a plant without one.
@@ -407,6 +416,13 @@ Columns:
 General:
 - `license`: `'proprietary'`, linking CEN's terms of use (s. Access); the Collections'
   description states "academic, non-commercial use".
+- `providers`: CEN, the source of the Item's location and EnergyBench. The location is
+  from CEN's `centrales` endpoint, a [coordinate finding](coordinate_finding.md) source,
+  or Natural Earth where only the region or country is known. The Collections list all of
+  their Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there, and the pages stating a fuel listed in
+  `FUELS_PER_EGE_TO_STAC`.
 - `processing:lineage`: the changes made to CEN's data (s. Processing); on the
   EnergyBench provider and repeated at the end of the description.
 - `processing:software`: the project's name and version from `pyproject.toml`, with the git commit (e.g.
@@ -512,6 +528,11 @@ General:
   version (so not an SPDX ID). The Collections link the license
   ONS links (the [Open Definition 2.1](http://opendefinition.org/od/2.1/pt-br/)) and the
   [notice itself](https://dados.ons.org.br/dataset/geracao-usina-2#:~:text=Aviso,br).
+- `providers`: ONS, the source of the Item's location and EnergyBench. The location is
+  from a [coordinate finding](coordinate_finding.md) source, or Natural Earth where only
+  the region or country is known. The Collections list all of their Items' providers.
+- `links`: an Item links the exact pages its values come from (`via`): the EGE's page in
+  GEM or OSM if located there.
 - `processing:lineage`: the changes made to ONS's data as required per CC-BY (on
   the EnergyBench provider and repeated at the end of the description).
 - `processing:software`: the project's name and version from `pyproject.toml`, with the git commit (e.g.

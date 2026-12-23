@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 import pandas as pd
 import pytest
 from loguru import logger
+from shapely.geometry import Point
 
 from rbc.energy.aemo.mappings import OPERATOR_INFO as AEMO_OPERATOR_INFO
 from rbc.energy.utils.load import Run
@@ -16,12 +17,22 @@ from rbc.energy.utils.processing import (
     SYSOP_NAME_COL,
     EnergyProcessor,
 )
+from rbc.publish.providers import (
+    GEM,
+    NATURAL_EARTH,
+    OSM,
+    OSMPP,
+    PPM,
+    Link,
+    Provider,
+)
 from rbc.utils.errors import DataStructureError
 
 # ----------------------------------
 # Fixtures
 # ----------------------------------
 START = pd.Timestamp("2024-01-01 03:00", tz="UTC")  # a local midnight, e.g. UTC-3
+OWN = Provider("Operator: plant map", "https://example.org/map")
 
 
 T0, T1, T2 = pd.to_datetime(
@@ -381,6 +392,93 @@ class TestEnergyProcessorPrepareForStac:
                 processor._prepare_for_stac(
                     df_ege_locators, pd.DataFrame(), empty_series, empty_series
                 )
+
+
+class TestEnergyProcessorGetSources:
+    """Tests for crediting the providers and pages an EGE's STAC Items use."""
+
+    @pytest.mark.parametrize(
+        "method, lat, geometry, expected",
+        [
+            ("gem_name_fuzzy", -33.0, None, [GEM]),
+            ("ppdb_sibling", -33.0, None, [OSMPP]),  # the donor's locator
+            ("official_id_exact", -33.0, None, [OWN]),
+            ("official_id_exact", None, Point(0, 0), [OWN]),
+            ("unmatched", None, None, [NATURAL_EARTH]),  # gets a polygon
+        ],
+        ids=["gem", "sibling", "official", "own_geometry", "no_point"],
+    )
+    def test_get_providers(
+        self,
+        processor: MockProcessor,
+        method: str,
+        lat: float | None,
+        geometry: Point | None,
+        expected: list[Provider],
+    ) -> None:
+        """Happy path: an EGE's providers are those of its location.
+
+        Args:
+            processor (MockProcessor): Instance of the MockProcessor class.
+            method (str): How coordinate finding located the EGE.
+            lat (float | None): Its latitude, if located.
+            geometry (Point | None): The operator's own geometry, if any.
+            expected (list[Provider]): The expected providers.
+        """
+        df_ege = pd.DataFrame(
+            {"match_method": [method], "lat": [lat], "geometry": [geometry]}
+        )
+        with patch.object(MockProcessor, "LOCATION_PROVIDER", OWN):
+            assert processor._get_providers(df_ege) == [expected]
+
+    def test_get_providers_without_location_provider(
+        self, processor: MockProcessor
+    ) -> None:
+        """Happy path: own locations need no provider if they're from the raw data itself.
+
+        Args:
+            processor (MockProcessor): Instance of the MockProcessor class.
+        """
+        df_ege = pd.DataFrame({"match_method": ["official_id_exact"], "lat": [-33.0]})
+        assert processor._get_providers(df_ege) == [[]]
+
+    def test_get_links(self, processor: MockProcessor) -> None:
+        """Happy path: an EGE links its page in GEM or OSM and its manual fuel's pages.
+
+        Args:
+            processor (MockProcessor): Instance of the MockProcessor class.
+        """
+        cited = [Link("Owner", title="Plant", url="https://example.org/a")]
+        df_ege = pd.DataFrame(
+            {
+                "match_method": ["gem_name_fuzzy", "ppdb_name_fuzzy", "unmatched"],
+                "gem.name": ["A", "B", None],
+                "gem.url": ["https://www.gem.wiki/A", "https://www.gem.wiki/B", None],
+                "ppdb.name": [None, "B", None],
+                "ppdb.id": [None, "way/5", None],
+                "fuel_links": [cited, None, None],
+            }
+        )
+        gem = Link(GEM.name, title="A", url="https://www.gem.wiki/A")
+        osm = Link(OSM.name, title="B", url="https://www.openstreetmap.org/way/5")
+        assert processor._get_links(df_ege) == [
+            {"Location": [gem], "Fuel type": cited},
+            {"Location": [osm]},  # the page of the locator used, not of all matches
+            {},
+        ]
+
+    def test_get_sources_entsoe_pipeline(self, processor: MockProcessor) -> None:
+        """Happy path: the "entsoe" pipeline's plant database is PPM, which has no pages.
+
+        Args:
+            processor (MockProcessor): Instance of the MockProcessor class.
+        """
+        df_ege = pd.DataFrame(
+            {"match_method": ["ppdb_id_exact"], "lat": [50.0], "ppdb.id": ["123"]}
+        )
+        with patch.dict(processor.OPERATOR_INFO, {"pipeline": "entsoe"}):
+            assert processor._get_providers(df_ege) == [[PPM]]
+            assert processor._get_links(df_ege) == [{}]
 
 
 class TestEnergyProcessorOfficialLocator:

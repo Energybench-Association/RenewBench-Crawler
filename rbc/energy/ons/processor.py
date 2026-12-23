@@ -19,6 +19,7 @@ from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.stac.measurement import MeasurementTypeDefiner
 from rbc.energy.utils.temporal import to_utc
+from rbc.publish.providers import ENERGYBENCH, Provider
 from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
@@ -44,16 +45,12 @@ ONS_DATASET = DatasetInfo(
     license_url="http://opendefinition.org/od/2.1/pt-br/",
     license_notice_url="https://dados.ons.org.br/dataset/geracao-usina-2#:~:text=Aviso,br",
     providers=[
-        {
-            "name": "Operador Nacional do Sistema Elétrico (ONS)",
-            "roles": ["producer", "licensor"],
-            "url": "https://www.ons.org.br",
-        },
-        {
-            "name": "EnergyBench Association",
-            "roles": ["processor", "host"],
-            "url": "https://www.energybench.org",
-        },
+        Provider(
+            name="Operador Nacional do Sistema Elétrico (ONS)",
+            url="https://www.ons.org.br",
+            roles=("producer", "licensor"),
+        ),
+        ENERGYBENCH,
     ],
     citation=(
         "Operador Nacional do Sistema Elétrico (ONS), Brazil: generation per plant "

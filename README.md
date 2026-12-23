@@ -58,6 +58,7 @@ The RenewBench-Crawler repository is structured as follows:
 │   │   └── utils/                # --- Helpers for energy
 │   ├── publish/                # Shared publishing logic
 │   │   ├── icechunk_store.py     # Icechunk data writing
+│   │   ├── providers.py          # Data providers & source links in STAC
 │   │   └── stac.py               # STAC metadata writing
 │   ├── utils/                  # --- Helpers for all
 │   └── weather/                # Weather data crawlers

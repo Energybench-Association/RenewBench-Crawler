@@ -4,7 +4,8 @@
 import pandas as pd
 import pytest
 
-from rbc.energy.utils.stac.fuel import Fuel, FuelTypeDefiner
+from rbc.energy.utils.stac.fuel import CitedFuels, Fuel, FuelTypeDefiner
+from rbc.publish.providers import Link
 from rbc.utils.errors import DataStructureError
 
 
@@ -56,6 +57,13 @@ def test_fuel_outside_the_vocabulary_raises(
         Fuel(fuel_type, subtype)
 
 
+def test_cited_fuels_need_a_link() -> None:
+    """Failure path: a manually defined fuel without a source page raises on creation."""
+    with pytest.raises(ValueError, match="needs a link"):
+        CitedFuels(Fuel("coal"), links=[])
+
+
+CITED = [Link("GEM", title="Plant A", url="https://www.gem.wiki/A")]
 DEFINER = FuelTypeDefiner(
     fuels={
         ("Térmica", "Carbón"): Fuel("coal"),
@@ -63,7 +71,9 @@ DEFINER = FuelTypeDefiner(
         ("Eólica", None): Fuel("wind"),
         ("Solar", None): Fuel("solar", "pv"),
     },
-    fuels_per_ege={("Térmica", "Cogeneración"): {"op-1": Fuel("biomass", "chp")}},
+    fuels_per_ege={
+        ("Térmica", "Cogeneración"): {"op-1": CitedFuels(Fuel("biomass", "chp"), CITED)}
+    },
 )
 
 
@@ -87,12 +97,13 @@ def test_fuel_burning_several_makes_a_hybrid(per_ege: bool) -> None:
     """
     hybrid = (Fuel("coal"), Fuel("gas"))
     definer = (
-        FuelTypeDefiner({}, {("DUAL FUEL", None): {"op-1": hybrid}})
+        FuelTypeDefiner({}, {("DUAL FUEL", None): {"op-1": CitedFuels(hybrid, CITED)}})
         if per_ege
         else FuelTypeDefiner({("DUAL FUEL", None): hybrid})
     )
     out = definer.map(_rows(("op-1", "DUAL FUEL", None)))
-    assert out.loc["op-1"].tolist() == ["hybrid", None, ["coal", "gas"]]
+    links = CITED if per_ege else None
+    assert out.loc["op-1"].tolist() == ["hybrid", None, ["coal", "gas"], links]
 
 
 def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
@@ -113,17 +124,25 @@ def test_fuel_definer_maps_spellings_hybrids_and_per_ege_fuels() -> None:
             "fuel_type": "biomass",
             "fuel_subtype": ["chp"],
             "hybrid_fuel_types": "-",
+            "fuel_links": CITED,
         },
-        "op-5": {"fuel_type": "coal", "fuel_subtype": "-", "hybrid_fuel_types": "-"},
+        "op-5": {
+            "fuel_type": "coal",
+            "fuel_subtype": "-",
+            "hybrid_fuel_types": "-",
+            "fuel_links": "-",
+        },
         "op-6": {
             "fuel_type": "hybrid",
             "fuel_subtype": ["diesel"],
             "hybrid_fuel_types": ["coal", "oil"],
+            "fuel_links": "-",
         },
         "op-7": {
             "fuel_type": "hybrid",
             "fuel_subtype": ["pv"],
             "hybrid_fuel_types": ["solar", "wind"],
+            "fuel_links": "-",
         },
     }
 

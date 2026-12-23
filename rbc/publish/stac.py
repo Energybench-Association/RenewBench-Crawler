@@ -25,6 +25,7 @@ from pystac.validation import validate_dict
 from shapely.geometry import shape
 
 from rbc.publish.icechunk_store import StorageInfo
+from rbc.publish.providers import Provider
 
 JSON = dict[str, Any]  # a JSON object, e.g. a STAC Collection or Item
 
@@ -80,8 +81,8 @@ class DatasetInfo:
         description (str): Its description, incl. license terms.
         license (str): The STAC license value, e.g. "proprietary" for terms of use.
         license_url (str): Link to the license's terms.
-        providers (list[JSON]): STAC providers, e.g. the operator as "licensor" and the
-            "EnergyBench Association" as "processor".
+        providers (list[Provider]): The dataset's own providers, e.g. the operator as
+            "licensor" and the "EnergyBench Association" as "processor".
         citation (str): How to cite the data (the scientific extension's citation).
         lineage (str): How the source's data was changed: the processing extension's
             lineage, on the "processor" provider, also closing the description.
@@ -102,7 +103,7 @@ class DatasetInfo:
     description: str
     license: str
     license_url: str
-    providers: list[JSON]
+    providers: list[Provider]
     citation: str
     lineage: str
     values: str
@@ -214,10 +215,10 @@ def build_collection_base(dataset: DatasetInfo, release: str, cid: str) -> JSON:
         "processing:software": get_software(),
     }
     providers = [
-        {**p, **processing} if "processor" in p.get("roles", []) else p
+        {**p.to_stac(), **(processing if "processor" in p.roles else {})}
         for p in dataset.providers
     ]
-    if providers == dataset.providers:
+    if not any("processor" in p.roles for p in dataset.providers):
         raise ValueError(
             f"'{dataset.sysop}' has no 'processor' provider for its lineage."
         )
@@ -273,6 +274,9 @@ class EnergyStacBuilder:
         snapshot (str): The release tag's snapshot ID.
         tres_iso (str): The repository's resolution as an ISO 8601 duration, e.g. "PT1H".
         cid (str): The Collection's ID, e.g. "cen-pt1h__v0.1.0".
+        item_providers (list[Provider]): All providers named in any Item, besides the
+            dataset's own (e.g. GEM for a location). Collected by `build_items` for the
+            Collection to list them all.
     """
 
     def __init__(
@@ -299,6 +303,7 @@ class EnergyStacBuilder:
         self.snapshot = snapshot
         self.tres_iso = tres_iso
         self.cid = _collection_id(dataset.sysop, tres_iso, release)
+        self.item_providers: list[Provider] = []
 
     def build_items(
         self, df_stac: pd.DataFrame, spans: pd.DataFrame, tz: str
@@ -313,8 +318,9 @@ class EnergyStacBuilder:
 
         Args:
             df_stac (pd.DataFrame): One row per EGE variant: "id", "since" (UTC), "geometry"
-                (GeoJSON) and the energy fields (s. ENERGY_FIELDS) it has; empty values are
-                left out.
+                (GeoJSON), "providers" (list, besides the dataset's own), "links" (map of use →
+                the pages it comes from, e.g. {"Location": [Link(...)]}) and the energy fields
+                (s. ENERGY_FIELDS) it has; empty values are left out.
             spans (pd.DataFrame): Each EGE's "start" and "end" (UTC), indexed by its ID.
             tz (str): The operator's IANA time zone, for the Item IDs' dates.
 
@@ -344,6 +350,9 @@ class EnergyStacBuilder:
         df["item_end"] = following.where(following < df["end"], df["end"])
         df = df[df["item_start"] < df["item_end"]]
 
+        # all providers listed in the Collection's Items
+        self.item_providers = [p for ps in df["providers"] for p in ps]
+
         # IDs: the EGE's for its first Item, with the local start date for later ones
         suffix = df["item_start"].dt.tz_convert(tz).dt.strftime("%Y-%m-%d")
         first = ~df["id"].duplicated()
@@ -360,8 +369,10 @@ class EnergyStacBuilder:
     ) -> JSON:
         """Build the release's Collection, summarizing its Items and describing its data.
 
+        Its providers are all of its Items' (s. `item_providers`).
+
         Args:
-            items (list[JSON]): The release's Items (s. `build_items`).
+            items (list[JSON]): The release's Items (s. `build_items`, called first).
             entities (list[str]): The repository's `entity_id` values, in order.
             times (pd.DatetimeIndex): The repository's `time` axis (UTC, naive).
 
@@ -372,7 +383,10 @@ class EnergyStacBuilder:
         Raises:
             ValueError: If no provider is a "processor", to hold the lineage.
         """
-        base = build_collection_base(self.dataset, self.release, self.cid)
+        providers = self._order_providers(self.item_providers)
+        base = build_collection_base(
+            replace(self.dataset, providers=providers), self.release, self.cid
+        )
 
         props = [it["properties"] for it in items]
         summaries: JSON = {}
@@ -503,6 +517,22 @@ class EnergyStacBuilder:
             ],
         }
 
+    def _order_providers(self, item_providers: list[Provider]) -> list[Provider]:
+        """Order providers as STAC recommends: from the data's producer to its host.
+
+        Args:
+            item_providers (list[Provider]): The Item's providers (or all Items', for the
+                Collection), besides the dataset's own.
+
+        Returns:
+            list[Provider]: The dataset's operator, the Items' providers, then the
+                dataset's processor and host, each once.
+        """
+        return sorted(
+            dict.fromkeys([*self.dataset.providers, *item_providers]),
+            key=lambda p: "processor" in p.roles,  # stable: only moves it to the end
+        )
+
     def _build_item(self, row: pd.Series, created: str) -> JSON:
         """Build one EGE variant's Item.
 
@@ -527,6 +557,7 @@ class EnergyStacBuilder:
             "created": created,
             "title": row["entity_name"],
             "version": self.release,
+            "providers": [p.to_stac() for p in self._order_providers(row["providers"])],
             "cube:dimensions": {  # the Item's slice of the Collection's time axis
                 "time": {
                     "type": "temporal",
@@ -601,6 +632,11 @@ class EnergyStacBuilder:
                 {"rel": "parent", **collection},
                 {"rel": "root", **collection},
                 *variants,
+                *(
+                    link.to_stac(use)
+                    for use, links in row["links"].items()
+                    for link in links
+                ),
             ],
         }
 

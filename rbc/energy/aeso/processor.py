@@ -7,7 +7,7 @@ from loguru import logger
 
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR, SYSOP_CODE_COL
-from rbc.energy.aeso.locator import AesoLocator
+from rbc.energy.aeso.locator import LOCATION_PROVIDER, AesoLocator
 from rbc.energy.aeso.mappings import (
     FUELS_PER_EGE_TO_STAC,
     FUELS_TO_STAC,
@@ -17,6 +17,7 @@ from rbc.energy.aeso.mappings import (
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
+from rbc.publish.providers import ENERGYBENCH, Provider
 from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
@@ -35,6 +36,7 @@ AESO_DATASET = DatasetInfo(
         "Alberta Electric System Operator (AESO) in its historical Current Supply and "
         "Demand (CSD) data. It is what was generated at the unit, not the settlement "
         "meter data, i.e. not necessarily what was delivered to the grid.\n\n"
+        "Copyright © Alberta Electric System Operator. All rights reserved. "
         "Officially for non-commercial, personal or educational use only "
         "(https://www.aeso.ca/legal/). Express written permission for reuse in EnergyBench "
         "obtained on 2026-11-30. Not endorsed by AESO.\n\n"
@@ -42,16 +44,12 @@ AESO_DATASET = DatasetInfo(
     license="proprietary",
     license_url="https://www.aeso.ca/legal/",
     providers=[
-        {
-            "name": "Alberta Electric System Operator (AESO)",
-            "roles": ["producer", "licensor"],
-            "url": "https://www.aeso.ca",
-        },
-        {
-            "name": "EnergyBench Association",
-            "roles": ["processor", "host"],
-            "url": "https://www.energybench.org",
-        },
+        Provider(
+            name="Alberta Electric System Operator (AESO)",
+            url="https://www.aeso.ca",
+            roles=("producer", "licensor"),
+        ),
+        ENERGYBENCH,
     ],
     citation=(
         "Alberta Electric System Operator (AESO), Canada: historical generation data "
@@ -68,7 +66,7 @@ AESO_DATASET = DatasetInfo(
         "- Mappings: fuel types and IDs are mapped to the STAC energy extension's "
         "fields, the operator is the asset's pool participant.\n"
         "- Locations: from AESO's map of existing generation units "
-        "(https://experience.arcgis.com/experience/e424ce9b6f2a4b0c99a7e152a0554090), "
+        f"({LOCATION_PROVIDER.url}), "
         "else from matching asset names to open plant databases (GEM, osm-powerplants, "
         "OpenStreetMap)."
     ),
@@ -100,6 +98,7 @@ class AesoProcessor(EnergyProcessor):
     DATASET = AESO_DATASET
     TZ = "America/Edmonton"  # local clock ('Date (MPT)') used for file months & checks
     OPERATOR_INFO = OPERATOR_INFO
+    LOCATION_PROVIDER = LOCATION_PROVIDER
     STAC_DEFAULTS = {  # s. docs/data_sources.md
         "entity_type": "facility",
         "measurement_type": "gross_output",

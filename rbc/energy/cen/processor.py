@@ -9,7 +9,7 @@ from rapidfuzz import fuzz
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
-from rbc.energy.cen.locator import CenLocator
+from rbc.energy.cen.locator import LOCATION_PROVIDER, CenLocator
 from rbc.energy.cen.mappings import (
     CONFIG_COL,
     FUELS_PER_EGE_TO_STAC,
@@ -20,6 +20,7 @@ from rbc.energy.cen.mappings import (
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.temporal import get_period_bounds, to_utc
+from rbc.publish.providers import ENERGYBENCH, Provider
 from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
@@ -46,16 +47,12 @@ CEN_DATASET = DatasetInfo(
     license="proprietary",
     license_url="https://www.coordinador.cl/terminos-y-condiciones/",
     providers=[
-        {
-            "name": "Coordinador Eléctrico Nacional (CEN)",
-            "roles": ["producer", "licensor"],
-            "url": "https://www.coordinador.cl",
-        },
-        {
-            "name": "EnergyBench Association",
-            "roles": ["processor", "host"],
-            "url": "https://www.energybench.org",
-        },
+        Provider(
+            name="Coordinador Eléctrico Nacional (CEN)",
+            url="https://www.coordinador.cl",
+            roles=("producer", "licensor"),
+        ),
+        ENERGYBENCH,
     ],
     citation=(
         "Coordinador Eléctrico Nacional (CEN), Chile: real generation per plant "
@@ -74,7 +71,7 @@ CEN_DATASET = DatasetInfo(
         "- Mappings: technologies and IDs are mapped to the STAC energy extension's "
         "fields.\n"
         "- Locations: from CEN's plant information API endpoint "
-        "(https://portal.api.coordinador.cl/documentacion?service=sipubv2#:~:text=%2Fcentrales,centrales), "
+        f"({LOCATION_PROVIDER.url}), "
         "else from matching plant names to open plant databases (GEM, osm-powerplants, "
         "OpenStreetMap)."
     ),
@@ -105,6 +102,7 @@ class CenProcessor(EnergyProcessor):
     DATASET = CEN_DATASET
     TZ = "America/Santiago"  # Chile's time zone (CEN reports local time w DST changes)
     OPERATOR_INFO = OPERATOR_INFO
+    LOCATION_PROVIDER = LOCATION_PROVIDER
     EXTRA_EGE_COLUMNS = [CONFIG_COL]
     STAC_DEFAULTS = {  # s. docs/data_sources.md)
         "entity_type": "facility",  # "central" EGEs, not "llave_opreal" configurations
