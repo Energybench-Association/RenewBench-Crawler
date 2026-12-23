@@ -7,6 +7,7 @@ from loguru import logger
 
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR, SYSOP_CODE_COL
+from rbc.energy.aeso.dataset import AESO_DATASET, SOURCE
 from rbc.energy.aeso.locator import LOCATION_PROVIDER, AesoLocator
 from rbc.energy.aeso.mappings import (
     FUELS_PER_EGE_TO_STAC,
@@ -17,64 +18,9 @@ from rbc.energy.aeso.mappings import (
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.entity import EntityTypeDefiner
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
-from rbc.publish.providers import ENERGYBENCH, Provider
-from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
 
-SOURCE = "aeso"
 MST_OFFSET = pd.Timedelta(hours=7)  # Mountain Standard Time = UTC-7, all year
-
-# STAC Collection details for AESO, its license and our processing
-AESO_DATA_URL = "https://www.aeso.ca/market/market-and-system-reporting/data-requests/historical-generation-data/"
-AESO_DATASET = DatasetInfo(
-    sysop=SOURCE,
-    sysop_long="Alberta Electric System Operator (AESO)",
-    title="AESO (Canada, Alberta) {tres_verbose} generation per asset",
-    description=(
-        "{Tres_verbose} generation in MW (the interval's average) of each generating "
-        "asset of the Alberta Interconnected Electric System (AIES), as published by the "
-        "Alberta Electric System Operator (AESO) in its historical Current Supply and "
-        "Demand (CSD) data. It is what was generated at the unit, not the settlement "
-        "meter data, i.e. not necessarily what was delivered to the grid.\n\n"
-        "Copyright © Alberta Electric System Operator. All rights reserved. "
-        "Officially for non-commercial, personal or educational use only "
-        "(https://www.aeso.ca/legal/). Express written permission for reuse in EnergyBench "
-        "obtained on 2026-11-30. Not endorsed by AESO.\n\n"
-    ),
-    license="proprietary",
-    license_url="https://www.aeso.ca/legal/",
-    providers=[
-        Provider(
-            name="Alberta Electric System Operator (AESO)",
-            url="https://www.aeso.ca",
-            roles=("producer", "licensor"),
-        ),
-        ENERGYBENCH,
-    ],
-    citation=(
-        "Alberta Electric System Operator (AESO), Canada: historical generation data "
-        f"(CSD), {AESO_DATA_URL}. Processed and published by the EnergyBench "
-        "Association, https://www.energybench.org."
-    ),
-    lineage=(
-        "Processing into Icechunk repositories:\n"
-        "- Values: AESO's values ('Volume', the interval's average in MW) are kept as "
-        "reported, a storage asset's charging as negative.\n"
-        "- Times: converted from Mountain Standard Time ('Date (MST)', UTC-7 all year) "
-        "to UTC.\n\n"
-        "Processing into STAC metadata:\n"
-        "- Mappings: fuel types and IDs are mapped to the STAC energy extension's "
-        "fields, the operator is the asset's pool participant.\n"
-        "- Locations: from AESO's map of existing generation units "
-        f"({LOCATION_PROVIDER.url}), "
-        "else from matching asset names to open plant databases (GEM, osm-powerplants, "
-        "OpenStreetMap)."
-    ),
-    values="{Tres_verbose} generation (MW)",
-    countries={"CA": "Canada"},
-    continents=["North America"],
-    keywords=["Canada", "Alberta", "AESO"],
-)
 
 
 class AesoProcessor(EnergyProcessor):

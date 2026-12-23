@@ -9,6 +9,7 @@ from rapidfuzz import fuzz
 from rbc.config.schema import PublishConfig
 from rbc.coordinates.mappings import OFFICIAL_LOCATOR
 from rbc.coordinates.utils.tokenizer import strip_square_brackets
+from rbc.energy.cen.dataset import CEN_DATASET
 from rbc.energy.cen.locator import LOCATION_PROVIDER, CenLocator
 from rbc.energy.cen.mappings import (
     CONFIG_COL,
@@ -20,66 +21,13 @@ from rbc.energy.cen.mappings import (
 from rbc.energy.utils.processing import ZARR_COLS, EnergyProcessor
 from rbc.energy.utils.stac.fuel import FuelTypeDefiner
 from rbc.energy.utils.temporal import get_period_bounds, to_utc
-from rbc.publish.providers import ENERGYBENCH, Provider
-from rbc.publish.stac import DatasetInfo
 from rbc.utils.errors import DataStructureError
-
-SOURCE = "cen"
 
 # Map: relevant location data columns for STAC (API names) → neutral names for processor
 LOCATION_DATA_COLUMNS = {
     "id_central": "id",
     "central": "name",
 }
-
-# STAC Collection details for CEN, its license and our processing
-CEN_DATASET = DatasetInfo(
-    sysop=SOURCE,
-    sysop_long="Coordinador Eléctrico Nacional (CEN)",
-    title="CEN (Chile) {tres_verbose} generation per plant",
-    description=(
-        "{Tres_verbose} gross generation in MW of each power plant of Chile's National "
-        "Electric System (SEN), as reported by the Coordinador Eléctrico Nacional "
-        "(CEN) through its public information system (SIP) API.\n\nFor academic, "
-        "non-commercial use only, citing the source, as CEN's terms of use allow "
-        "(https://www.coordinador.cl/terminos-y-condiciones/). Not endorsed by CEN.\n\n"
-    ),
-    license="proprietary",
-    license_url="https://www.coordinador.cl/terminos-y-condiciones/",
-    providers=[
-        Provider(
-            name="Coordinador Eléctrico Nacional (CEN)",
-            url="https://www.coordinador.cl",
-            roles=("producer", "licensor"),
-        ),
-        ENERGYBENCH,
-    ],
-    citation=(
-        "Coordinador Eléctrico Nacional (CEN), Chile: real generation per plant "
-        "(Generación Real), Sistema de Información Pública, https://www.coordinador.cl. "
-        "Processed and published by the EnergyBench Association, "
-        "https://www.energybench.org."
-    ),
-    lineage=(
-        "Processing into Icechunk repositories:\n"
-        "- Values: a plant's operating configurations ('id_opreal') are summed per hour, "
-        "a battery's charging counted as negative. Rows CEN's files repeat are dropped; "
-        "where their values disagree, the plant's hour is left out.\n"
-        "- Times: converted from Chile's local time (incl. DST) to UTC, CEN's placeholder "
-        "rows for the hour the clocks skipped dropped.\n\n"
-        "Processing into STAC metadata:\n"
-        "- Mappings: technologies and IDs are mapped to the STAC energy extension's "
-        "fields.\n"
-        "- Locations: from CEN's plant information API endpoint "
-        f"({LOCATION_PROVIDER.url}), "
-        "else from matching plant names to open plant databases (GEM, osm-powerplants, "
-        "OpenStreetMap)."
-    ),
-    values="{Tres_verbose} gross generation (MW)",
-    countries={"CL": "Chile"},
-    continents=["South America"],
-    keywords=["Chile", "CEN"],
-)
 
 
 class CenProcessor(EnergyProcessor):

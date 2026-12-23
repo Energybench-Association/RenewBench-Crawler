@@ -17,7 +17,8 @@ from rbc.config.loader import (
     parse_release,
 )
 from rbc.config.schema import CoordinatesConfig, PublishConfig
-from rbc.energy.aeso.processor import SOURCE, AesoProcessor
+from rbc.energy.aeso.dataset import SOURCE
+from rbc.energy.aeso.processor import AesoProcessor
 from rbc.utils.logs import setup_logging
 
 
